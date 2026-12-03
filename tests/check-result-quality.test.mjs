@@ -43,6 +43,21 @@ function rowCells(xml, label) {
   return Array.from(row.matchAll(/<w:tc(?:\s|>)[\s\S]*?<\/w:tc>/g), match => text(match[0]));
 }
 
+test("memory capacity matches desktop reporting while preserving the CRM reading and usage", async () => {
+  for (const [rawGb, expected] of [[3,4], [7,8], [15,16], ["31 GB",32], [63,64], [127,128], [255,256],
+    [8,8], [16,16], [24,24], [32,32], [15.5,15.5], [0,0]]) {
+    const raw = { ...base(), totalMemorySize: rawGb, memoryUsage: 31 };
+    const input = body(raw);
+    assert.equal(input.checkResult.system.memTotalGb, expected);
+    assert.equal(input.checkResult.raw.totalMemorySize, rawGb);
+    assert.equal(input.checkResult.system.memUsagePercent, 31);
+    const context = report.buildReportContext(input);
+    const xml = new PizZip(await report.buildDocx(context, {})).file("word/document.xml").asText();
+    assert.equal(rowCells(xml, "Memory 사용량 확인").at(-1), `Total : ${expected} GB, Actual : 31%`);
+  }
+  assert.equal(normalize({ ...base(), system: { memory: { totalGB: 31 } } }).system.memTotalGb, 32);
+});
+
 test("partial results identify absent and invalid fields without losing actual zero or false", () => {
   const raw = { ...base(), memoryUsage: "", totalMemorySize: "NaN", loadAvg1Min: "0.00", agentStatus: false,
     webConnectionStatus: "maybe", rootDirectoryUsage: "0%", homeDirectoryUsage: "101%", useLicence: 0, totalLicence: "1,000" };
