@@ -69,6 +69,7 @@ export type CheckResult = {
 export function normalizeCheckResult(payload: unknown): CheckResult {
   const data = extractDataObject(payload);
   const logData = parseLogData(pickValue(data, ["logData"]));
+  const collectedMemoryGb = pickNumber(data, ["totalMemorySize", "memTotalGb", "mem_total_gb", "memory.totalGb", "system.memory.totalGB"]);
 
   return {
     companyId: pickString(data, ["companyId", "company_id", "company.id"]),
@@ -102,7 +103,7 @@ export function normalizeCheckResult(payload: unknown): CheckResult {
         pickString(logData, ["checkOsVersion", "osVersion", "osInfo"]),
       serverModel: pickString(data, ["serverModel", "server_model", "server.model"]) || pickString(logData, ["checkServerModel"]),
       cpuUsagePercent: pickNumber(data, ["cpuUsage", "cpuUsagePercent", "cpu_usage_percent", "cpu.usagePercent", "system.cpuUsage"]),
-      memTotalGb: pickNumber(data, ["totalMemorySize", "memTotalGb", "mem_total_gb", "memory.totalGb", "system.memory.totalGB"]),
+      memTotalGb: [3, 7, 15, 31, 63, 127, 255].includes(collectedMemoryGb) ? collectedMemoryGb + 1 : collectedMemoryGb,
       memUsagePercent: pickNumber(data, ["memoryUsage", "memUsagePercent", "mem_usage_percent", "memory.usagePercent", "system.memory.usagePercent"]),
       load1: pickNumber(data, ["loadAvg1Min", "load1", "loadAverage1m", "system.loadAverage.1min"]),
       load5: pickNumber(data, ["loadAvg5Min", "load5", "loadAverage5m", "system.loadAverage.5min"]),
