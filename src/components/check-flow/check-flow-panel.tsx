@@ -1,11 +1,12 @@
 "use client";
 
-import { FormEvent, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { Meter, MetricNumber, UsageRing } from "@/components/workspace-metrics";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Badge } from "@/components/ui/badge";
-import { AlertCircle, CheckCircle2, ChevronDown, Clock3, Cpu, HardDrive, KeyRound, Link2, Loader2, MemoryStick, Search, Settings2, type LucideIcon } from "lucide-react";
+import { AlertCircle, CheckCircle2, ChevronDown, Clock3, Cpu, HardDrive, Building2, Activity, Link2, Loader2, MemoryStick, Search, Settings2, type LucideIcon } from "lucide-react";
 import type { PreviewApi } from "@/lib/preview/api";
 import { clearCrmSession, readCrmPreferences, readCrmSession, writeCrmPreferences, writeCrmSession } from "@/lib/browser/crm-storage";
 import { observeCrmSession } from "@/lib/browser/crm-session-observer";
@@ -61,6 +62,7 @@ type Props = {
   userId: string;
   accessToken: string | null;
   onResult?: (result: CheckResult) => void;
+  onDocumentLock?: (locked: boolean) => void;
   apiClient?: PreviewApi;
   preview?: boolean;
   showResult?: boolean;
@@ -104,7 +106,7 @@ class ClientApiError extends Error {
 
 const previewSolutionSession: Session = { username: "preview", masked: "가상 CRM 연결", expiresAt: "2099-01-01T00:00:00Z" };
 
-export function CheckFlowPanel({ userId, accessToken, onResult, apiClient, preview = false, showResult = true, currentResult }: Props) {
+export function CheckFlowPanel({ userId, accessToken, onResult, apiClient, preview = false, showResult = true, currentResult, onDocumentLock }: Props) {
   const [storedPreferences] = useState(() => preview ? { rememberUsername: false, username: "preview" } : readCrmPreferences(userId));
   const [username, setUsername] = useState(storedPreferences.username);
   const [rememberUsername, setRememberUsername] = useState(storedPreferences.rememberUsername);
@@ -120,6 +122,11 @@ export function CheckFlowPanel({ userId, accessToken, onResult, apiClient, previ
   const [lastFetchedAt, setLastFetchedAt] = useState<string | null>(null);
   const crmSessionObserver = useRef<ReturnType<typeof observeCrmSession> | null>(null);
   const displayedResult = currentResult === undefined ? loadedResult : currentResult;
+  const changedSerial = Boolean(displayedResult && "LO" + serialDigits !== displayedResult.serial);
+  const checking = busyLabel === "점검 데이터 불러오는 중";
+  useEffect(() => {
+    onDocumentLock?.(changedSerial || checking);
+  }, [changedSerial, checking, onDocumentLock]);
 
   useEffect(() => {
     if (preview) return;
@@ -232,6 +239,7 @@ export function CheckFlowPanel({ userId, accessToken, onResult, apiClient, previ
 
   async function fetchCheckup(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busyLabel) return;
     if (!session) {
       setError("솔루션 계정 로그인이 필요합니다.");
       return;
@@ -265,7 +273,7 @@ export function CheckFlowPanel({ userId, accessToken, onResult, apiClient, previ
   }
 
   return (
-    <div className="check-input-area space-y-3">
+    <div className="check-input-area" data-compact={Boolean(session && !connectionExpanded)}>
       <section className="overflow-hidden rounded-lg border bg-card" aria-label="CRM 연결">
         <div className="flex min-h-14 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-2">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
@@ -280,7 +288,7 @@ export function CheckFlowPanel({ userId, accessToken, onResult, apiClient, previ
           </div>
           <div className="flex items-center gap-4">
             {lastFetchedAt ? <span className="hidden text-xs text-muted-foreground xl:inline">최근 조회 {formatCollectionTime(lastFetchedAt)}</span> : null}
-            <Button variant="outline" size="sm" className="min-h-11 gap-2" type="button" onClick={() => setConnectionExpanded((value) => !value)} aria-expanded={connectionExpanded} aria-controls="crm-connection-settings">
+            <Button variant="outline" size="sm" className="min-h-11 gap-2" type="button" onClick={() => setConnectionExpanded((value) => !value)} aria-expanded={connectionExpanded} aria-label="연결 설정" aria-controls="crm-connection-settings">
               <Settings2 className="size-4" aria-hidden="true" /> 연결 설정
               <ChevronDown className={`size-3.5 transition-transform motion-reduce:transition-none ${connectionExpanded ? "rotate-180" : ""}`} aria-hidden="true" />
             </Button>
@@ -329,7 +337,7 @@ export function CheckFlowPanel({ userId, accessToken, onResult, apiClient, previ
           <Label htmlFor="serial-digits" className="shrink-0 text-sm font-semibold">시리얼 번호</Label>
           <div className="relative min-w-44 flex-1 sm:max-w-sm">
             <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-mono text-sm text-muted-foreground" aria-hidden="true">LO</span>
-            <Input id="serial-digits" className="h-11 pl-9 font-mono" inputMode="numeric" onChange={(event) => setSerialDigits(event.target.value.replace(/\D/g, ""))} placeholder="00001001" value={serialDigits} aria-describedby="serial-query-hint" />
+            <Input disabled={checking} id="serial-digits" className="h-11 pl-9 font-mono" inputMode="numeric" onChange={(event) => setSerialDigits(event.target.value.replace(/\D/g, ""))} placeholder="00001001" value={serialDigits} aria-describedby="serial-query-hint" />
           </div>
           <Button className="min-h-11 gap-2 px-6" disabled={!isReadyToFetch || Boolean(busyLabel)} type="submit">
             {busyLabel === "점검 데이터 불러오는 중" ? <Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <Search className="size-4" aria-hidden="true" />}
@@ -337,10 +345,13 @@ export function CheckFlowPanel({ userId, accessToken, onResult, apiClient, previ
           </Button>
           <p id="serial-query-hint" className="basis-full text-xs leading-relaxed text-muted-foreground xl:basis-auto">LO 뒤의 숫자 4자리 이상을 입력하세요.<br className="hidden xl:block" /> Enter를 누르면 점검 데이터를 조회합니다.</p>
         </form>
-        {displayedResult ? <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 border-t pt-2.5 text-xs">
-          <span className="text-muted-foreground">현재 결과 <strong className="font-medium text-foreground">{displayedResult.companyName || "고객명 없음"} · {displayedResult.serial}</strong></span>
-          {serialDigits && previewSerial !== displayedResult.serial ? <span className="text-[var(--warning)]">입력 중 {previewSerial} · 조회하면 결과가 바뀝니다.</span> : null}
-        </div> : null}
+        {displayedResult && changedSerial && <div className="check-mismatch" role="status">
+          <span>아래 결과는 <strong>{displayedResult.companyName} · {displayedResult.serial}</strong> 기준입니다. 새 번호를 조회해 주세요.</span>
+          <Button type="button" variant="outline" size="sm" disabled={checking}
+            onClick={() => { setSerialDigits(displayedResult.serial.replace(/^LO/i, "")); setError(null); }}>
+            이전 번호로 복귀
+          </Button>
+        </div>}
         {busyLabel ? <p role="status" className="mt-3 text-xs text-muted-foreground">{busyLabel}… {displayedResult ? "기존 결과는 유지됩니다." : ""}</p> : null}
         {error ? <p role="alert" className="mt-3 flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive"><AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />{error}</p> : null}
       </section>
@@ -385,7 +396,9 @@ export function ResultSummary({ result, documentFlags }: { result: CheckResult; 
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
+              <span className="client-glyph"><Building2 size={20} aria-hidden /></span>
               <h2 className="text-xl font-semibold tracking-tight text-foreground">{result.companyName || "고객명 없음"}</h2>
+              <Badge variant={severity.variant} className={severity.className}>{severity.label}</Badge>
               {result.companyId ? <Badge variant="secondary" className="font-normal">고객 코드 {result.companyId}</Badge> : null}
             </div>
             <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs leading-relaxed">
@@ -400,49 +413,64 @@ export function ResultSummary({ result, documentFlags }: { result: CheckResult; 
           </div>
         </div>
       </header>
-      <div className="space-y-5 p-5">
-        <div className={`flex items-start gap-3 rounded-md border px-3.5 py-3 ${hasConcerns ? "border-[color:var(--warning)]/25 bg-[color:var(--warning)]/5" : "border-border bg-muted/30"}`}>
-          {hasConcerns ? <AlertCircle className="mt-0.5 size-4 shrink-0 text-[var(--warning)]" aria-hidden="true" /> : <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />}
+      <div className="result-body">
+        {hasConcerns && <div role="status" className="check-alert">
+          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              <strong className="font-medium">{hasConcerns ? "확인할 항목이 있습니다" : "확인이 필요한 항목이 없습니다"}</strong>
-              <Badge variant={severity.variant} className={severity.className}>{severity.label}</Badge>
+              <strong className="font-medium">확인할 항목이 있습니다</strong>
             </div>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{hasConcerns ? [failedServices.length ? `서비스 이상 ${failedServices.length}건` : null, ...resourceConcerns, unknownFields.length ? `미수집·확인불가 ${unknownFields.length}항목` : null, result.warnings.length ? `수집 경고 ${result.warnings.length}건` : null].filter(Boolean).join(" · ") : "점검 대상 서비스와 주요 리소스를 확인한 뒤 확인서를 생성하세요."}</p>
+            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{[failedServices.length ? `서비스 이상 ${failedServices.length}건` : null, ...resourceConcerns, unknownFields.length ? `미수집·확인불가 ${unknownFields.length}항목` : null, result.warnings.length ? `수집 경고 ${result.warnings.length}건` : null].filter(Boolean).join(" · ")}</p>
             {unknownFields.length ? <details className="mt-2 text-xs leading-relaxed"><summary className="cursor-pointer font-medium">수집 확인이 필요한 항목</summary><p className="mt-1 text-muted-foreground">값이 없거나 해석할 수 없어 정상·이상을 판단하지 않았습니다. 수집 원본을 확인하세요.</p><ul className="mt-1 list-disc space-y-0.5 pl-4">{unknownFields.map(key => <li key={key}>{CHECK_FIELD_LABELS[key]} · {checkFieldIssueLabel(result, key)}</li>)}</ul></details> : null}
             {result.warnings.length ? <ul className="mt-2 list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground">{result.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul> : null}
           </div>
-        </div>
+        </div>}
 
-        <section aria-labelledby="resource-metrics-title">
-          <h3 id="resource-metrics-title" className="mb-3 text-sm font-semibold">시스템 주요 지표</h3>
-          <div className="grid grid-cols-2 gap-3 2xl:grid-cols-4">
-            <ResourceMetric icon={Cpu} label="CPU 사용률" value={collectedNumberText(result, "system.cpuUsagePercent", result.system.cpuUsagePercent, "%")} percent={isCheckFieldUnknown(result, "system.cpuUsagePercent") ? null : result.system.cpuUsagePercent} tone={usageTone(result.system.cpuUsagePercent)}>
-              <p>Load {collectedNumberText(result, "system.load1", result.system.load1, "", 2)} / {collectedNumberText(result, "system.load5", result.system.load5, "", 2)} / {collectedNumberText(result, "system.load15", result.system.load15, "", 2)}</p>
-              <p className="mt-0.5 text-muted-foreground/80">1분 / 5분 / 15분</p>
-            </ResourceMetric>
-            <ResourceMetric icon={MemoryStick} label="메모리 사용률" value={collectedNumberText(result, "system.memUsagePercent", result.system.memUsagePercent, "%")} percent={isCheckFieldUnknown(result, "system.memUsagePercent") ? null : result.system.memUsagePercent} tone={usageTone(result.system.memUsagePercent)}>
-              <p>전체 {collectedNumberText(result, "system.memTotalGb", result.system.memTotalGb, " GB")}</p>
-            </ResourceMetric>
-            <ResourceMetric icon={HardDrive} label={collectedDisks.length < disks.length ? "수집된 디스크 최대 사용률" : "디스크 최대 사용률"} value={maxDiskUsage === null ? "미수집·확인불가" : `${maxDiskUsage}%`} percent={maxDiskUsage} tone={usageTone(maxDiskUsage ?? 0)}>
-              {disks.map((disk, index) => <p key={index} className="flex justify-between gap-2"><span className="font-mono">{disk.mount || ["/", "/home", "/storage"][index]}</span><span className="tabular-nums">{collectedNumberText(result, `disks.${diskNames[index]}.usedPercent`, disk.usedPercent, "%")}</span></p>)}
-            </ResourceMetric>
-            <ResourceMetric icon={KeyRound} label="라이선스 사용" value={`${collectedNumberText(result, "license.used", result.license.used)} / ${collectedNumberText(result, "license.total", result.license.total)}`} percent={licenseUsagePercent} tone={result.license.unverified > 0 ? "warning" : "neutral"}>
-              <p>사용률 {licenseUsagePercent === null ? licenseComplete ? "산정 불가" : "미수집·확인불가" : `${licenseUsagePercent}%`} · 미인증 {collectedNumberText(result, "license.unverified", result.license.unverified)}</p>
-            </ResourceMetric>
+        <section className="telemetry" aria-label="시스템 주요 지표" key={result.serial + result.system.checkTime}>
+          <div className="resource-bars">
+            <ResourceMetric icon={Cpu} label="CPU 사용률"
+              value={result.system.cpuUsagePercent} issue={checkFieldIssueLabel(result, "system.cpuUsagePercent")} />
+            <ResourceMetric icon={MemoryStick} label="메모리 사용률"
+              value={result.system.memUsagePercent} issue={checkFieldIssueLabel(result, "system.memUsagePercent")} />
+            <ResourceMetric icon={HardDrive} label={collectedDisks.length < disks.length ? "수집 디스크 최대" : "디스크 최대 사용률"}
+              value={maxDiskUsage ?? 0} issue={maxDiskUsage === null ? "미수집·확인불가" : null} />
+            <div className="load-note">
+              <span>부하 1·5·15분　{(["load1", "load5", "load15"] as const).map(k =>
+                collectedNumberText(result, `system.${k}`, result.system[k], "", 2)).join(" / ")}</span>
+              <span>메모리 {collectedNumberText(result, "system.memTotalGb", result.system.memTotalGb, " GB")}</span>
+            </div>
+          </div>
+          <div className="partition-bars">
+            <h3>파티션 사용률</h3>
+            {disks.map((disk, index) => {
+              const key = `disks.${diskNames[index]}.usedPercent` as const;
+              return <div key={key} className="meter-line">
+                <span>{disk.mount || ["/", "/home", "/storage"][index]}</span>
+                <Meter value={isCheckFieldUnknown(result, key) ? null : disk.usedPercent}/>
+                <b>{collectedNumberText(result, key, disk.usedPercent, "%")}</b>
+              </div>;
+            })}
+          </div>
+          <div className="license-meter">
+            <UsageRing percent={licenseUsagePercent}/>
+            <div><h3>라이선스 사용</h3>
+              {licenseUsagePercent === null && <small>{licenseComplete ? "산정 불가" : "미수집·확인불가"}</small>}
+              <b>{collectedNumberText(result, "license.used", result.license.used)} / {collectedNumberText(result, "license.total", result.license.total)}</b>
+              <small>미인증 {collectedNumberText(result, "license.unverified", result.license.unverified)}</small>
+            </div>
           </div>
         </section>
 
         <section aria-labelledby="service-result-title">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-            <h3 id="service-result-title" className="text-sm font-semibold">서비스 점검 결과</h3>
+            <h3 id="service-result-title" className="service-heading"><Activity size={18} aria-hidden />서비스 점검 결과</h3>
             <div className="inline-flex rounded-md border bg-muted/30 p-0.5" aria-label="서비스 상태 필터">
               <button type="button" className={`min-h-11 rounded px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${serviceFilter === "all" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground"}`} aria-pressed={serviceFilter === "all"} onClick={() => setServiceFilter("all")}>전체 {Object.keys(result.flags).length}</button>
               <button type="button" className={`min-h-11 rounded px-3 text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${serviceFilter === "attention" ? "bg-card text-foreground shadow-xs" : "text-muted-foreground"}`} aria-pressed={serviceFilter === "attention"} onClick={() => setServiceFilter("attention")}>확인 필요 {failedServices.length + unknownServices.length}</button>
             </div>
           </div>
-          <div className="overflow-x-auto rounded-md border">
-            <table className="w-full min-w-[500px] border-collapse text-left text-xs">
+          <div className="service-table">
+            <table className="w-full border-collapse text-left text-xs">
               <thead className="bg-muted/45 text-muted-foreground"><tr><th scope="col" className="px-3 py-2.5 font-medium">서비스</th><th scope="col" className="px-3 py-2.5 font-medium">수집 상태</th><th scope="col" className="px-3 py-2.5 font-medium">문서 반영</th><th scope="col" className="px-3 py-2.5 font-medium">수집값 · 판단 근거</th></tr></thead>
               <tbody>{visibleServices.map(([key, ok]) => <ServiceStatusRow key={key} name={key} ok={ok} issue={checkFieldIssue(result, `flags.${key}` as CheckFieldKey)} documentValue={documentFlags?.[key]} rawValue={result.raw[rawKeyForFlag(key)]} />)}</tbody>
             </table>
@@ -476,12 +504,13 @@ export function ResultSummary({ result, documentFlags }: { result: CheckResult; 
   );
 }
 
-function ResourceMetric({ icon: Icon, label, value, percent, tone, children }: { icon: LucideIcon; label: string; value: string; percent: number | null; tone: "neutral" | "warning" | "danger"; children: ReactNode }) {
-  return <div className="min-w-0 rounded-md border bg-card p-3.5">
-    <div className="flex items-center gap-2 text-xs text-muted-foreground"><Icon className="size-4 shrink-0" aria-hidden="true" />{label}</div>
-    <p className="mt-2 text-xl font-semibold tracking-tight text-foreground tabular-nums">{value}</p>
-    <div className="mt-2.5 h-1.5 overflow-hidden rounded-full bg-muted" aria-hidden="true">{percent !== null ? <div className={`h-full rounded-full ${tone === "danger" ? "bg-destructive" : tone === "warning" ? "bg-[var(--warning)]" : "bg-primary"}`} style={{ width: `${Math.max(0, Math.min(100, percent))}%` }} /> : null}</div>
-    <div className="mt-2.5 space-y-0.5 text-xs leading-relaxed text-muted-foreground">{children}</div>
+function ResourceMetric({ icon: Icon, label, value, issue }: {
+  icon: LucideIcon; label: string; value: number; issue: string | null;
+}) {
+  return <div className="meter-line" data-tone={issue ? "unknown" : usageTone(value)}>
+    <span><Icon size={16} aria-hidden/>{label}</span>
+    <Meter value={issue ? null : value} />
+    <b>{issue ?? <><MetricNumber value={value}/><small>%</small></>}</b>
   </div>;
 }
 
@@ -496,11 +525,11 @@ function ServiceStatusRow({ name, ok, issue, rawValue, documentValue }: { name: 
   const hasOverride = documentValue !== undefined;
   const changed = hasOverride && (issue !== null || documentValue !== ok);
   const sourceLabel = issue === "invalid" ? "확인불가" : issue === "missing" ? "미수집" : statusText(ok);
-  return <tr className="border-t hover:bg-muted/20">
+  return <tr data-manual={hasOverride || undefined} className="border-t hover:bg-muted/20">
     <th scope="row" className="px-3 py-3 font-medium text-foreground">{config.label}</th>
-    <td className="px-3 py-3">{config.excluded ? <span className="text-muted-foreground">점검 제외</span> : <span className={`inline-flex items-center gap-1.5 whitespace-nowrap ${issue ? "text-[var(--warning)]" : ok ? "text-primary" : "text-destructive"}`}><span className="size-1.5 rounded-full bg-current" aria-hidden="true" />{sourceLabel}</span>}</td>
+    <td className="px-3 py-3">{config.excluded ? <span className="text-muted-foreground">점검 제외</span> : <span className={`inline-flex items-center gap-1.5 whitespace-nowrap ${issue ? "text-[var(--warning)]" : ok ? "text-primary" : "text-destructive"}`}>{ok && !issue ? <CheckCircle2 size={14} aria-hidden/> : <AlertCircle size={14} aria-hidden/>}{sourceLabel}</span>}</td>
     <td className="px-3 py-3">{config.excluded ? <span className="text-muted-foreground">—</span> : <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded px-1.5 py-1 ${changed ? "bg-muted text-foreground" : "text-foreground"}`}>{appliedValue === undefined ? sourceLabel : statusText(appliedValue)}<span className="text-[10px] text-muted-foreground">{hasOverride ? "직접 선택" : issue ? "미판정" : "수집값"}</span></span>}</td>
-    <td className="max-w-56 break-words px-3 py-3 leading-relaxed text-muted-foreground">{displayValue === "-" ? "상세 수집값 없음" : displayValue}</td>
+    <td data-missing={displayValue === "-" || undefined} className="max-w-56 break-words px-3 py-3 leading-relaxed text-muted-foreground">{displayValue === "-" ? "상세 수집값 없음" : displayValue}</td>
   </tr>;
 }
 

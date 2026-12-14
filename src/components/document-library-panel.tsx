@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, CheckCircle2, Clock3, Download, Eye, FileText, Loader2, LockKeyhole, Paperclip, RotateCcw, Search, XCircle } from "lucide-react";
+import { ArrowLeft, ArrowRight, CheckCircle2, Clock3, Download, Eye, FileCheck2, FolderOpen, FileText, Loader2, LockKeyhole, Paperclip, RotateCcw, Search, XCircle } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,6 +27,7 @@ export type DocumentLibrarySummary = { total: number; pdfReady: number; attached
 export type DocumentLibraryPanelProps = {
   documents: DocumentLibraryItem[];
   summary: DocumentLibrarySummary;
+  filtersChanged?: boolean;
   query: string;
   attachedFilter: string;
   statusFilter: string;
@@ -97,7 +98,8 @@ function PdfBadge({ doc }: { doc: DocumentLibraryItem }) {
   return <span className={"inline-flex items-center gap-1 text-xs " + (!doc.pdf && selectedPdfFailed(doc) ? "text-destructive" : "text-muted-foreground")}>{!doc.pdf && selectedPdfFailed(doc) && <XCircle className="size-3.5" aria-hidden />}{pdfLabel(doc)}</span>;
 }
 
-export function DocumentLibraryPanel({ documents, summary, query, attachedFilter, statusFilter, expiryFilter, createdRange, asOf, busy, onQueryChange, onAttachedFilterChange, onStatusFilterChange, onExpiryFilterChange, onCreatedRangeChange, onSearch, onDownload, onPreviewPdf, onResolvePdfPreview, onUseForMail, onRetryPdf, loading = false, error, hasLoaded = true, pageNumber = 1, canPrevious = false, hasMore = false, onPrevious, onNext, onReset }: DocumentLibraryPanelProps) {
+export function DocumentLibraryPanel({ documents, summary, filtersChanged = false, query, attachedFilter, statusFilter, expiryFilter, createdRange, asOf, busy, onQueryChange, onAttachedFilterChange, onStatusFilterChange, onExpiryFilterChange, onCreatedRangeChange, onSearch, onDownload, onPreviewPdf, onResolvePdfPreview, onUseForMail, onRetryPdf, loading = false, error, hasLoaded = true, pageNumber = 1, canPrevious = false, hasMore = false, onPrevious, onNext, onReset }: DocumentLibraryPanelProps) {
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [selected, setSelected] = useState<DocumentLibraryItem | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -173,43 +175,49 @@ export function DocumentLibraryPanel({ documents, summary, query, attachedFilter
     }
   }
   const statusTiles = [
-    { label: "검색 결과", count: summary.total }, { label: "PDF 생성 완료", count: summary.pdfReady },
-    { label: "첨부 처리 기록", count: summary.attached },
+    { label: "검색 결과", count: summary.total, Icon: FolderOpen }, { label: "PDF 생성 완료", count: summary.pdfReady, Icon: FileCheck2 },
+    { label: "첨부 처리 기록", count: summary.attached, Icon: Paperclip },
   ];
 
   return (
-    <section className={"grid min-w-0 items-start gap-5 " + (detailsOpen ? "min-[1440px]:grid-cols-[minmax(0,1fr)_420px]" : "")} aria-label="문서함">
-      <div className="min-w-0 space-y-4">
+    <section className="library-layout" aria-label="문서함">
+      <div className="library-body">
         <div className="rounded-xl border bg-card">
-          <dl className="grid grid-cols-3 divide-x">{statusTiles.map((tile) => <div key={tile.label} className="px-3 py-3 sm:px-5"><dt className="text-xs text-muted-foreground">{tile.label}</dt><dd className="mt-1 text-xl font-semibold tabular-nums">{hasLoaded ? tile.count : "—"}</dd></div>)}</dl>
+          <dl className="grid grid-cols-3 divide-x">{statusTiles.map((tile) => <div key={tile.label} className="px-3 py-3 sm:px-5"><dt className="text-xs text-muted-foreground"><tile.Icon size={18} aria-hidden/>{tile.label}</dt><dd className="mt-1 text-xl font-semibold tabular-nums">{hasLoaded ? tile.count : "—"}</dd></div>)}</dl>
           <p className="border-t px-4 py-2 text-xs text-muted-foreground">내 문서 전체에서 마지막 검색 조건으로 집계{asOf ? " · 조회 기준 " + dateLabel(asOf) + " KST" : ""}</p>
         </div>
-        <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); if (!pending) onSearch(); }}>
+        <div className="records-body">
+        <form className="record-filters" onSubmit={(event) => { event.preventDefault(); if (!pending) {setFiltersOpen(false);onSearch();} }}>
           <div className="flex gap-2"><label className="relative min-w-0 flex-1"><span className="sr-only">문서 검색어</span><Search className="pointer-events-none absolute top-3.5 left-3.5 size-4 text-muted-foreground" aria-hidden /><Input className="h-11 bg-card pl-10" value={query} onChange={(event) => onQueryChange(event.target.value)} placeholder="고객사, 시리얼, 점검자 검색" /></label><Button type="submit" className="min-h-11 px-5" disabled={pending}>{loading ? "검색 중" : "검색"}</Button></div>
-          <div className="flex flex-wrap gap-2">
+          <button type="button" className="filter-expander" aria-expanded={filtersOpen} aria-controls="document-conditions" onClick={()=>setFiltersOpen(v=>!v)}>
+            검색 조건 <span>{[attachedFilter,statusFilter,expiryFilter,createdRange].filter(v=>v!=="all").length || "전체"}{[attachedFilter,statusFilter,expiryFilter,createdRange].some(v=>v!=="all") ? "개 선택" : " 기간 · 모든 파일"}</span>
+          </button>
+          <div id="document-conditions" className="record-options" data-open={filtersOpen}>
+            <div className="flex flex-wrap gap-2">
             <label className="min-w-36 flex-1"><span className="sr-only">PDF 생성 상태</span><select aria-label="PDF 생성 상태" className={selectClass} value={statusFilter} onChange={(event) => onStatusFilterChange(event.target.value)}><option value="all">모든 파일 상태</option><option value="pdf_success">PDF 생성 완료</option><option value="not_requested">DOCX만 생성</option><option value="failed">PDF 실패</option><option value="unavailable">PDF 변환 불가</option></select></label>
             <label className="min-w-32 flex-1"><span className="sr-only">첨부 처리 기록</span><select aria-label="첨부 처리 기록" className={selectClass} value={attachedFilter} onChange={(event) => onAttachedFilterChange(event.target.value)}><option value="all">모든 첨부 처리 기록</option><option value="true">기록 있음</option><option value="false">기록 없음</option></select></label>
             <label className="min-w-32 flex-1"><span className="sr-only">사용 기한</span><select aria-label="사용 기한" className={selectClass} value={expiryFilter} onChange={(event) => onExpiryFilterChange(event.target.value)}><option value="all">모든 사용 기한</option><option value="available">사용 가능</option><option value="expiring">7일 내 만료</option><option value="expired">만료</option></select></label>
             <label className="min-w-32 flex-1"><span className="sr-only">생성 기간</span><select aria-label="생성 기간" className={selectClass} value={createdRange} onChange={(event) => onCreatedRangeChange(event.target.value)}><option value="all">모든 생성 기간</option><option value="7d">최근 7일 생성</option><option value="30d">최근 30일 생성</option><option value="90d">최근 90일 생성</option><option value="365d">최근 365일 생성</option></select></label>
             <Button type="button" variant="ghost" className="min-h-11 px-3 text-muted-foreground" disabled={pending} onClick={resetFilters}><RotateCcw className="size-4" aria-hidden />초기화</Button>
           </div>
+          </div>
         </form>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="record-meta">
           <div className="flex flex-wrap gap-1.5">{expiryFilter !== "all" && <Badge variant="secondary" className="rounded-full bg-primary/8 px-2.5 py-1 font-normal text-primary">{({ available: "사용 가능", expiring: "7일 내 만료", expired: "만료" } as Record<string, string>)[expiryFilter]}</Badge>}{createdRange !== "all" && <Badge variant="secondary" className="rounded-full bg-primary/8 px-2.5 py-1 font-normal text-primary">최근 {createdRange.replace("d", "")}일 생성</Badge>}</div>
-          <p className="text-xs text-muted-foreground">모든 필터는 검색 버튼으로 적용 · 생성 기간은 한국 시간 기준</p>
+          <p className="text-xs text-muted-foreground">{filtersChanged ? "조건 변경됨 · 검색을 눌러 적용" : "생성 기간 · 한국 시간 기준"}</p>
         </div>
-        <div className="overflow-hidden rounded-xl border bg-card">
+        <div className="record-results">
           <h2 ref={resultHeadingRef} tabIndex={-1} className="sr-only outline-none">문서 {visibleDocuments.length}건 표시</h2>
           {hasLoaded && !onNext && summary.total > documents.length && <p className="border-b bg-muted/40 px-4 py-3 text-xs leading-relaxed text-muted-foreground">검색 조건에 맞는 {summary.total}건 중 최근 {documents.length}건을 불러왔습니다. 이전 문서는 고객사·시리얼·점검자로 검색 범위를 좁혀 확인하세요.</p>}
           <div aria-live="polite">{loading && <p className="border-b px-4 py-3 text-sm text-muted-foreground">{documents.length ? "조회 중 · 마지막 조회 결과를 표시합니다." : "문서 목록을 불러오고 있습니다."}</p>}</div>
           {error && <div role="alert" className="border-b border-destructive/20 bg-destructive/5 p-4 text-sm"><p className="font-medium text-destructive">문서 목록을 불러오지 못했습니다.</p><p className="mt-1 break-words text-muted-foreground">{error}</p>{documents.length > 0 && <p className="mt-1 text-xs text-muted-foreground">마지막 조회 결과와 입력 조건을 유지합니다.</p>}<Button type="button" variant="outline" className="mt-3 min-h-11" disabled={pending} onClick={onSearch}>다시 조회</Button></div>}
           {visibleDocuments.length > 0 ? <>
-            <div className="hidden max-h-[640px] overflow-auto md:block" aria-busy={loading}>
+            <div className="records-table hidden overflow-auto md:block" aria-busy={loading}>
               <table className="w-full min-w-[650px] text-left text-[13px]"><caption className="sr-only">생성 문서별 파일 상태와 사용 기한. 고객사를 선택하면 상세가 열립니다.</caption>
                 <thead className="sticky top-0 z-10 bg-muted text-xs text-muted-foreground"><tr>{["고객사 · 시리얼", "생성일 (KST)", "파일 상태", "사용 기한", "점검자", "보기"].map((label) => <th key={label} scope="col" className="px-4 py-3 font-medium">{label}</th>)}</tr></thead>
                 <tbody>{visibleDocuments.map((doc) => {
                   const isSelected = detailsOpen && selected?.id === doc.id;
-                  return <tr key={doc.id} className={"cursor-pointer border-t transition-colors hover:bg-primary/5 " + (isSelected ? "bg-primary/10" : "")} onClick={(event) => openDetails(doc, event.currentTarget.querySelector("button") ?? event.currentTarget)}>
+                  return <tr key={doc.id} data-pdf-failed={selectedPdfFailed(doc)||undefined} className={"cursor-pointer border-t transition-colors hover:bg-primary/5 " + (isSelected ? "bg-primary/10" : "")} onClick={(event) => openDetails(doc, event.currentTarget.querySelector("button") ?? event.currentTarget)}>
                     <td className="px-4 py-2"><button type="button" className="flex min-h-11 max-w-56 items-center gap-2.5 text-left outline-none focus-visible:rounded focus-visible:ring-2 focus-visible:ring-ring" aria-expanded={isSelected} aria-controls={isSelected ? "document-detail" : undefined} onClick={(event) => { event.stopPropagation(); openDetails(doc, event.currentTarget); }}><FileText className="size-5 shrink-0 text-muted-foreground" aria-hidden /><span><span className="line-clamp-1 font-medium">{doc.companyName || "고객사 정보 없음"}</span><span className="mt-1 block text-xs text-muted-foreground">{doc.serial || "시리얼 정보 없음"}</span></span></button></td>
                     <td className="whitespace-nowrap px-4 py-3 text-xs tabular-nums text-muted-foreground">{dateLabel(doc.createdAt)}</td>
                     <td className="px-4 py-3"><div className="text-xs font-medium">DOCX{doc.pdf ? " · PDF" : ""}</div><div className="mt-1"><PdfBadge doc={doc} /></div></td>
@@ -223,6 +231,7 @@ export function DocumentLibraryPanel({ documents, summary, query, attachedFilter
             <ul className="divide-y md:hidden" aria-busy={loading}>{visibleDocuments.map((doc) => <li key={doc.id}><button type="button" className={"w-full space-y-2 p-4 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring " + (detailsOpen && selected?.id === doc.id ? "bg-primary/10" : "")} onClick={(event) => openDetails(doc, event.currentTarget)}><span className="flex items-start justify-between gap-3"><span className="font-medium">{doc.companyName || "고객사 정보 없음"}</span><ExpiryBadge doc={doc} now={now} /></span><span className="block text-xs text-muted-foreground">{doc.serial || "시리얼 정보 없음"} · 점검자 {doc.engineerName || "기록 없음"}</span><span className="flex items-center gap-2 text-xs">DOCX{doc.pdf ? " · PDF" : ""}<PdfBadge doc={doc} /></span><span className="block text-xs text-muted-foreground">생성 {dateLabel(doc.createdAt)} KST<br />기한 {dateLabel(doc.expiresAt)} KST</span></button></li>)}</ul>
           </> : !loading && !error && <div className="px-5 py-16 text-center"><FileText className="mx-auto mb-3 size-6 text-muted-foreground" aria-hidden /><p className="font-medium">{!hasLoaded ? "문서 목록을 준비하고 있습니다." : hasFilter ? "조건에 맞는 문서가 없습니다." : "아직 생성된 문서가 없습니다."}</p><p className="mt-2 text-sm text-muted-foreground">{hasFilter ? "검색어 또는 필터를 변경해 보세요." : "점검 데이터에서 확인서를 생성하면 여기에 표시됩니다."}</p>{hasFilter && <Button variant="outline" className="mt-4 min-h-11" onClick={resetFilters}>필터 초기화</Button>}</div>}
           <footer className="flex flex-wrap items-center justify-between gap-3 border-t px-4 py-3"><span className="text-xs text-muted-foreground">검색 결과 {summary.total}건 · {pageNumber}페이지 · {documents.length}건 표시</span>{(onPrevious || onNext) && <div className="flex gap-2"><Button type="button" variant="outline" className="min-h-10" disabled={pending || !canPrevious} onClick={onPrevious}><ArrowLeft aria-hidden />이전</Button><Button type="button" variant="outline" className="min-h-10" disabled={pending || !hasMore} onClick={onNext}>다음<ArrowRight aria-hidden /></Button></div>}</footer>
+        </div>
         </div>
         <p className="text-xs leading-relaxed text-muted-foreground">만료된 문서는 파일 사용이 제한됩니다. 작업 기록은 확인할 수 있습니다. {attachmentRecordNote}</p>
       </div>

@@ -371,7 +371,7 @@ export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
       </div>
 
       <div>
-        <div className="grid grid-cols-2 divide-x divide-y rounded-lg border bg-card sm:grid-cols-3 lg:grid-cols-5 lg:divide-y-0">
+        <div className="admin-metrics">
           {summaryItems.map(item => <div key={item.label} className="px-4 py-3"><p className="text-xs text-muted-foreground">{item.label}</p><p className={`mt-1 text-xl font-semibold tabular-nums ${item.danger ? "text-destructive" : ""}`}>{overview ? item.value?.toLocaleString() ?? "—" : "—"}<span className="ml-1 text-xs font-normal text-muted-foreground">건</span></p></div>)}
         </div>
         <p className="mt-2 text-xs text-muted-foreground">{apiClient ? "가상 데이터에서 조회한 기록 기준입니다." : "24시간 집계는 전체 DB 기준이며 목록 검색 조건과 별개입니다. 초대 대기는 현재 사용자 페이지에서 확인한 수치입니다."}</p>
@@ -381,7 +381,7 @@ export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
       {notice && <UIAlert role="status"><AlertDescription>{notice}</AlertDescription></UIAlert>}
       {activeSection === "users" && overview?.authUserLookupWarning && <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">사용자 상세 일부를 확인하지 못했습니다. 확인된 목록은 유지되며 미확인 상태는 별도로 표시합니다.</p>}
 
-      <div className={`grid items-start gap-5 ${detail ? "min-[1440px]:grid-cols-[minmax(0,1fr)_420px]" : "grid-cols-1"}`}><div className="min-w-0 space-y-4">
+      <div className="admin-results" data-section={activeSection}><div className="min-w-0 space-y-4">
       {activeSection !== "users" ? <form className="flex flex-wrap items-center gap-2" aria-label="관리자 기록 검색" onSubmit={event => { event.preventDefault(); if (!busy) void loadOverview({ auditSearch: true }); }}>
         <CompactSelect label="관리자 기록 기간" value={range} onChange={value => { setRange(value); if (!serverPaging) setPage(0); }} options={[["all", "전체 기간"], ["1", "최근 24시간"], ["7", "최근 7일"], ["30", "최근 30일"], ["90", "최근 90일"]]} />
         <label><span className="sr-only">실행자 이메일 또는 사용자 ID</span><Input className="h-10 w-52" value={actorFilter === "all" ? "" : actorFilter} onChange={event => setActorFilter(event.target.value || "all")} placeholder="실행자 이메일 또는 사용자 ID" /></label>

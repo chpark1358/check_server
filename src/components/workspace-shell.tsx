@@ -41,11 +41,11 @@ export function WorkspaceShell({tab,onTabChange,children,email,role,preview,real
     <aside className="workspace-sidebar" aria-label="주요 메뉴">
       <div className="workspace-brand"><Server aria-hidden/><span>Check Server</span></div>
       <nav className="workspace-navigation" aria-label="작업 화면">{navigation()}</nav>
-      <div className="workspace-sidebar-footer"><span className="connection-dot"/>{preview?"가상 데이터 프리뷰":"점검 워크스페이스"}<p>업무 · 기록 · 연결</p></div>
+      <div className="workspace-sidebar-footer"><span className="connection-dot" aria-hidden/>{preview?"가상 데이터 프리뷰":"점검 워크스페이스"}<p>업무 · 기록 · 연결</p></div>
     </aside>
     <div className="workspace-main">
       <header className="workspace-topbar">
-        <Button className="workspace-menu" variant="ghost" size="icon" aria-label="메뉴 열기" onClick={()=>setMenuOpen(true)}><Menu/></Button>
+        <Button className="workspace-menu" variant="ghost" size="icon" aria-label="메뉴 열기" onClick={()=>setMenuOpen(true)} aria-expanded={menuOpen}><Menu/></Button>
         <div className="workspace-breadcrumb"><span>{page.group}</span><ChevronRight aria-hidden/><strong>{page.label}</strong></div>
         <div className="workspace-account"><span className="environment-label">{preview?"프리뷰":realSend?"운영 · 실발송 가능":"테스트 전송"}</span><ThemeToggle/><span className="account-avatar" aria-hidden>{email.slice(0,1).toUpperCase()}</span><span className="account-email" title={email}>{email}</span><Button variant="ghost" size="icon" aria-label="로그아웃" onClick={onSignOut}><LogOut/></Button></div>
       </header>
@@ -64,5 +64,5 @@ export function WorkspaceShell({tab,onTabChange,children,email,role,preview,real
 
 export function WorkspacePanel({value,activeValue,keepMounted=false,children}:{value:WorkspaceTab;activeValue:WorkspaceTab;keepMounted?:boolean;children:ReactNode}) {
   if(value!==activeValue&&!keepMounted)return null;
-  return <div data-slot="workspace-panel" hidden={value!==activeValue}>{children}</div>;
+  return <div data-slot="workspace-panel" data-tab={value} hidden={value!==activeValue}>{children}</div>;
 }

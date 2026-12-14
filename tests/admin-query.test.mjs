@@ -74,8 +74,9 @@ test("keyset ties preserve microseconds and count expression excludes pagination
 
 function harness(section, options = {}) {
   const calls = [];
+  const recordedAt = new Date(Date.now() - 86_400_000).toISOString();
   const records = Array.from({ length: 3 }, (_, index) => ({
-    id: id(3 - index), created_at: "2026-10-15T23:59:59.123456Z", actor_id: owner, sent_by: owner, created_by: owner,
+    id: id(3 - index), created_at: recordedAt, actor_id: owner, sent_by: owner, created_by: owner,
     action: "solution.checkup", status: "success", company_name: "Test", serial: "LO24123103", pdf_status: "success",
     metadata: { serial: "LO24123103", token: "do-not-return", nested: { password: "do-not-return" } },
     email: `person${index}@example.invalid`, role: "viewer",

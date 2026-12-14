@@ -98,7 +98,7 @@ export function SchedulePanel({ overview, filters, onFiltersChange, onSearch, on
     triggerRef.current = trigger; setSelectedId(item.id); setDetailsOpen(true);
   }
 
-  return <section aria-label="점검 일정" className={"grid min-w-0 items-start gap-5 " + (detailsOpen && selected ? "min-[1440px]:grid-cols-[minmax(0,1fr)_420px]" : "")}>
+  return <section aria-label="점검 일정" className="schedule-workspace">
     <div className="min-w-0 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3 rounded-xl border bg-card px-4 py-4">
         <div className="min-w-0 space-y-1.5"><div className="flex items-center gap-2 text-sm font-medium"><Eye className="size-4 text-primary" aria-hidden /><span>읽기 전용 일정</span><Badge variant="secondary" className="font-normal">시트 원본 유지</Badge></div>
