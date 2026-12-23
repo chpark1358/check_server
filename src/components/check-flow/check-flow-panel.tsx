@@ -10,7 +10,7 @@ import { AlertCircle, CheckCircle2, ChevronDown, Clock3, Cpu, HardDrive, Buildin
 import type { PreviewApi } from "@/lib/preview/api";
 import { clearCrmSession, readCrmPreferences, readCrmSession, writeCrmPreferences, writeCrmSession } from "@/lib/browser/crm-storage";
 import { observeCrmSession } from "@/lib/browser/crm-session-observer";
-import { checkFieldIssue, isCheckFieldUnknown, readCheckBoolean, CHECK_FIELD_LABELS, type CheckFieldKey, type CheckResultQuality } from "@/lib/check-result-quality";
+import { checkFieldIssue, diskUsageTone, isCheckFieldUnknown, readCheckBoolean, CHECK_FIELD_LABELS, type CheckFieldKey, type CheckResultQuality } from "@/lib/check-result-quality";
 import { checkFieldIssueLabel, collectedNumberText, collectedServiceText, getUnknownCheckFields } from "@/lib/check-result-presentation";
 
 export type CheckResult = {
@@ -385,7 +385,7 @@ export function ResultSummary({ result, documentFlags }: { result: CheckResult; 
   const resourceConcerns = [
     !isCheckFieldUnknown(result, "system.cpuUsagePercent") && result.system.cpuUsagePercent >= 75 ? `CPU ${result.system.cpuUsagePercent}%` : null,
     !isCheckFieldUnknown(result, "system.memUsagePercent") && result.system.memUsagePercent >= 75 ? `메모리 ${result.system.memUsagePercent}%` : null,
-    maxDiskUsage !== null && maxDiskUsage >= 80 ? `디스크 최대 ${maxDiskUsage}%` : null,
+    maxDiskUsage !== null && diskUsageTone(maxDiskUsage) !== "neutral" ? `디스크 최대 ${maxDiskUsage}% · 문서 기준 80% 미만` : null,
     !isCheckFieldUnknown(result, "license.unverified") && result.license.unverified > 0 ? `미인증 라이선스 ${result.license.unverified}` : null,
   ].filter(Boolean);
   const hasConcerns = failedServices.length > 0 || result.warnings.length > 0 || resourceConcerns.length > 0 || unknownFields.length > 0;
@@ -432,7 +432,7 @@ export function ResultSummary({ result, documentFlags }: { result: CheckResult; 
               value={result.system.cpuUsagePercent} issue={checkFieldIssueLabel(result, "system.cpuUsagePercent")} />
             <ResourceMetric icon={MemoryStick} label="메모리 사용률"
               value={result.system.memUsagePercent} issue={checkFieldIssueLabel(result, "system.memUsagePercent")} />
-            <ResourceMetric icon={HardDrive} label={collectedDisks.length < disks.length ? "수집 디스크 최대" : "디스크 최대 사용률"}
+            <ResourceMetric icon={HardDrive} disk label={collectedDisks.length < disks.length ? "수집 디스크 최대" : "디스크 최대 사용률"}
               value={maxDiskUsage ?? 0} issue={maxDiskUsage === null ? "미수집·확인불가" : null} />
             <div className="load-note">
               <span>부하 1·5·15분　{(["load1", "load5", "load15"] as const).map(k =>
@@ -444,7 +444,7 @@ export function ResultSummary({ result, documentFlags }: { result: CheckResult; 
             <h3>파티션 사용률</h3>
             {disks.map((disk, index) => {
               const key = `disks.${diskNames[index]}.usedPercent` as const;
-              return <div key={key} className="meter-line">
+              return <div key={key} className="meter-line" data-tone={diskUsageTone(isCheckFieldUnknown(result, key) ? null : disk.usedPercent)}>
                 <span>{disk.mount || ["/", "/home", "/storage"][index]}</span>
                 <Meter value={isCheckFieldUnknown(result, key) ? null : disk.usedPercent}/>
                 <b>{collectedNumberText(result, key, disk.usedPercent, "%")}</b>
@@ -504,10 +504,11 @@ export function ResultSummary({ result, documentFlags }: { result: CheckResult; 
   );
 }
 
-function ResourceMetric({ icon: Icon, label, value, issue }: {
+function ResourceMetric({ icon: Icon, label, value, issue, disk = false }: {
+  disk?: boolean;
   icon: LucideIcon; label: string; value: number; issue: string | null;
 }) {
-  return <div className="meter-line" data-tone={issue ? "unknown" : usageTone(value)}>
+  return <div className="meter-line" data-tone={issue ? "unknown" : disk ? diskUsageTone(value) : usageTone(value)}>
     <span><Icon size={16} aria-hidden/>{label}</span>
     <Meter value={issue ? null : value} />
     <b>{issue ?? <><MetricNumber value={value}/><small>%</small></>}</b>
@@ -689,7 +690,7 @@ function getResultSeverity(result: CheckResult, failedServices: number, maxDiskU
     result.warnings.length > 0 ||
     (!isCheckFieldUnknown(result, "system.cpuUsagePercent") && result.system.cpuUsagePercent >= 90) ||
     (!isCheckFieldUnknown(result, "system.memUsagePercent") && result.system.memUsagePercent >= 90) ||
-    (maxDiskUsage !== null && maxDiskUsage >= 90)
+    diskUsageTone(maxDiskUsage) === "danger"
   ) {
     return { label: "확인 필요", variant: "destructive" as const, className: undefined };
   }
@@ -698,7 +699,7 @@ function getResultSeverity(result: CheckResult, failedServices: number, maxDiskU
     (!isCheckFieldUnknown(result, "license.unverified") && result.license.unverified > 0) ||
     (!isCheckFieldUnknown(result, "system.cpuUsagePercent") && result.system.cpuUsagePercent >= 75) ||
     (!isCheckFieldUnknown(result, "system.memUsagePercent") && result.system.memUsagePercent >= 75) ||
-    (maxDiskUsage !== null && maxDiskUsage >= 80)
+    diskUsageTone(maxDiskUsage) === "warning"
   ) {
     return {
       label: unknownFields > 0 ? "수집 확인 필요" : "주의",

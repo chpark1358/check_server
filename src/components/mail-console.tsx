@@ -68,6 +68,7 @@ type Organization = {
   details?: string | null;
   external_id?: string | null;
   matched_serial?: string | null;
+  serial_conflict?: boolean;
   organization_fields?: Record<string, unknown> | null;
 };
 
@@ -1082,6 +1083,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             organizations: Organization[];
             matchedOrganization: Organization | null;
             matchMode: "serial" | "company";
+            matchIssue?: string | null;
             serial: string | null;
           }>(
             `/api/zendesk/organizations?query=${encodeURIComponent(searchText)}&serial=${encodeURIComponent(serial)}&autoMatch=true`,
@@ -1094,6 +1096,10 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
         "matchedOrganization" in response && isOrganization(response.matchedOrganization)
           ? response.matchedOrganization
           : null;
+      if ("matchIssue" in response && typeof response.matchIssue === "string" && response.matchIssue) {
+        setOrgMatchStatus(serialIssueMessage(response.matchIssue));
+        return;
+      }
       if (matchedOrganization) {
         setOrgMatchStatus(`Serial 검색 성공: ${serial}`);
         await selectOrganization(matchedOrganization);
@@ -1230,12 +1236,17 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
         organizations: Organization[];
         matchedOrganization: Organization | null;
         matchMode: "serial" | "company";
+        matchIssue?: string | null;
         serial: string | null;
       }>(
         `/api/zendesk/organizations?query=${encodeURIComponent(companyName || serial)}&serial=${encodeURIComponent(serial)}&autoMatch=true`,
       );
       if(target!==targetVersion.current)return;
       setOrganizations(response.organizations);
+      if (response.matchIssue) {
+        setOrgMatchStatus(serialIssueMessage(response.matchIssue));
+        return;
+      }
       if (response.matchedOrganization) {
         setOrgMatchStatus(
           response.matchMode === "serial"
@@ -2524,6 +2535,9 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                 <Button type="button" variant="outline" disabled={Boolean(busyLabel) || sendRecipientsLocked} onClick={()=>setRecipientOpen(true)}><SlidersHorizontal aria-hidden/>고객·수신자 변경</Button>
               </div>
 
+                  {mailSerial && !selectedOrg && !busyLabel && <p role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">{orgMatchStatus} ‘고객·수신자 변경’에서 확인하세요.</p>}
+                  {selectedOrg && latestCheckResult && normalizeSearchText(selectedOrg.name ?? "") !== normalizeSearchText(latestCheckResult.companyName) &&
+                    <p role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">CRM 고객명({latestCheckResult.companyName})과 Zendesk 조직명({selectedOrg.name})이 다릅니다. 시리얼과 받는 사람을 확인하세요.</p>}
                   <Field label="참조(CC)">
                     <Textarea aria-label="참조(CC)" value={ccInput} disabled={Boolean(busyLabel) || sendRecipientsLocked || mappingSyncBusy || !mappingRevision.current}
                       aria-invalid={Boolean(ccValidation.error)} placeholder="이메일 주소를 쉼표, 세미콜론 또는 줄바꿈으로 구분"
@@ -2694,14 +2708,14 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                           : "border-border bg-card hover:border-foreground/30"
                       }`}
                       key={String(org.id)}
-                      disabled={Boolean(busyLabel) || sendRecipientsLocked}
+                      disabled={Boolean(busyLabel) || sendRecipientsLocked || Boolean(org.serial_conflict)}
                       onClick={() => void selectOrganization(org)}
                       type="button"
                     >
                       <span className="block text-sm font-medium">{org.name ?? "(이름 없음)"}</span>
                       <span className="mt-1 block text-xs text-muted-foreground">
                         ID {String(org.id)}
-                        {getOrgSerial(org) ? ` · Serial ${getOrgSerial(org)}` : ""}
+                        {org.serial_conflict ? " · 시리얼 확인 필요" : getOrgSerial(org) ? ` · Serial ${getOrgSerial(org)}` : ""}
                       </span>
                     </button>
                   ))}
@@ -3569,7 +3583,14 @@ function replaceMailBodyRequester(body: string, previousRequesterName: string, n
   return updated;
 }
 
+function serialIssueMessage(issue: string) {
+  if (issue === "duplicate") return "동일한 시리얼의 조직이 여러 곳이어서 자동 선택하지 않았습니다.";
+  if (issue === "conflict") return "조직의 시리얼 필드가 서로 다르거나 올바르지 않습니다.";
+  return "검색 결과를 모두 확인하지 못해 자동 선택하지 않았습니다.";
+}
+
 function getOrgSerial(org: Organization) {
+  if (org.serial_conflict) return "";
   if (org.matched_serial) {
     return String(org.matched_serial);
   }

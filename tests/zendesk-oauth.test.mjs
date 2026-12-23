@@ -43,6 +43,58 @@ function harness(handler = () => grant(), overrides = {}) {
   return {oauth,env,calls,logs,load,advance:ms=>now+=ms};
 }
 
+function organizationLookup(records, { company = [], truncated = false } = {}) {
+  const fixture = harness(url => {
+    if (url.endsWith("/oauth/tokens")) return grant();
+    if (url.includes("/search.json?")) return response({
+      results: records, count: records.length + (truncated ? 1 : 0),
+    });
+    if (url.includes("/autocomplete.json?")) return response({ organizations: company });
+    const id = url.match(/organizations\/(\d+)\.json/)?.[1];
+    if (id) return response({ organization: [...records, ...company].find(item => String(item.id) === id) });
+    throw Error("Unexpected organization request");
+  });
+  const client = fixture.load("../src/lib/server/zendesk.ts");
+  return { calls:fixture.calls, lookup:()=>client.matchZendeskOrganizations("Example", "LO00001001") };
+}
+const orgA = {id:1,name:"Example",external_id:"unrelated",organization_fields:{product_serial:"lo-00001001"}};
+
+test("organization lookup prefers the serial field and deduplicates repeated search hits",async()=>{
+  const {lookup,calls}=organizationLookup([orgA],{company:[orgA]});
+  const result=await lookup();
+  assert.equal(result.match.id,1);
+  assert.equal(result.match.matched_serial,"LO00001001");
+  assert.equal(result.organizations.length,1);
+  assert.equal(calls.filter(c=>c.url.endsWith("/organizations/1.json")).length,1);
+  assert.equal(result.issue,null);
+});
+
+test("duplicate or incomplete candidate sets never auto-select a recipient",async()=>{
+  const other={...orgA,id:2};
+  for (const [records,options,reason] of [
+    [[orgA,other],{},"duplicate"],[[orgA],{company:[other]},"duplicate"],
+    [[orgA],{truncated:true},"incomplete"],
+    [[{...orgA,serial:"LO99999999"}],{},"conflict"],
+    [[{...orgA,external_id:"LO99999999"}],{},"conflict"],
+    [[{...orgA,organization_fields:{...orgA.organization_fields,serial_extra:"LO22222222"}}],{},"conflict"],
+  ]) {
+    const result=await organizationLookup(records,options).lookup();
+    assert.equal(result.match,null);
+    assert.equal(result.issue,reason);
+  }
+});
+
+test("arbitrary names, notes, ticket numbers and partial serials are never a match",async()=>{
+  for(const extra of [
+    {name:"Client 00001001"}, {external_id:"00001001"}, {notes:"LO00001001"},
+    {organization_fields:{serial:"LO000010010"}}, {name:"FLO00001001"},
+    {organization_fields:{serial:"LO00001001 LO00001002"}}, {name:"LO00001001",serial:"LO99999999"},
+  ])assert.equal((await organizationLookup([{id:1,...extra}]).lookup()).match,null);
+  for(const extra of [{external_id:"LO00001001"},{serial:"00001001"},{name:"Client (LO_00001001)"}]){
+    assert.equal((await organizationLookup([],{company:[{id:2,...extra}]}).lookup()).match.id,2);
+  }
+});
+
 test("status never issues a token or leaks credentials, even with invalid config",()=>{
   const f=harness();const status=f.oauth.getZendeskOAuthStatus();
   assert.equal(status.configured,true);assert.equal(f.calls.length,0);

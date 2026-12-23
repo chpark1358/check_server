@@ -34,6 +34,7 @@ export function GET(request: NextRequest) {
         organizations: result.organizations,
         matchedOrganization: result.match,
         matchMode: result.mode,
+        matchIssue: result.issue,
         serial: result.serial,
       });
     }
