@@ -26,7 +26,8 @@ export function WorkspaceShell({tab,onTabChange,children,email,role,preview,real
   const [menuOpen,setMenuOpen]=useState(false);
   useEffect(()=>{window.scrollTo({top:0,behavior:"auto"});},[tab]);
   const page=pages.find(item=>item.id===tab)!;
-  const available=pages.filter(item=>item.id!=="admin"||role==="admin");
+  const viewing = role === "viewer";
+  const available=pages.filter(item=>viewing ? item.id==="settings" : item.id!=="admin"||role==="admin");
   const select=(next:WorkspaceTab)=>{onTabChange(next);setMenuOpen(false);};
   const navigation=()=>available.map((item,index)=>{
     const Icon=item.icon;
@@ -47,11 +48,11 @@ export function WorkspaceShell({tab,onTabChange,children,email,role,preview,real
       <header className="workspace-topbar">
         <Button className="workspace-menu" variant="ghost" size="icon" aria-label="메뉴 열기" onClick={()=>setMenuOpen(true)} aria-expanded={menuOpen}><Menu/></Button>
         <div className="workspace-breadcrumb"><span>{page.group}</span><ChevronRight aria-hidden/><strong>{page.label}</strong></div>
-        <div className="workspace-account"><span className="environment-label">{preview?"프리뷰":realSend?"운영 · 실발송 가능":"테스트 전송"}</span><ThemeToggle/><span className="account-avatar" aria-hidden>{email.slice(0,1).toUpperCase()}</span><span className="account-email" title={email}>{email}</span><Button variant="ghost" size="icon" aria-label="로그아웃" onClick={onSignOut}><LogOut/></Button></div>
+        <div className="workspace-account"><span className="environment-label">{viewing?"조회 전용":preview?"프리뷰":realSend?"운영 · 실발송 가능":"테스트 전송"}</span><ThemeToggle/><span className="account-avatar" aria-hidden>{email.slice(0,1).toUpperCase()}</span><span className="account-email" title={email}>{email}</span><Button variant="ghost" size="icon" aria-label="로그아웃" onClick={onSignOut}><LogOut/></Button></div>
       </header>
       <div id="workspace-content" className="workspace-content" tabIndex={-1}>
         {preview&&<div className="workspace-preview-note"><span>샘플 고객으로 화면을 확인하는 프리뷰입니다. 실제 발송·초대는 실행되지 않습니다.</span><Link href="/">실제 계정 로그인<ChevronRight aria-hidden/></Link></div>}
-        <div className="workspace-pagehead"><div><h1>{page.label}</h1><p>{page.description}</p></div>{busy&&<span role="status" className="workspace-busy"><span className="busy-dot"/>{busy}</span>}</div>
+        <div className="workspace-pagehead"><div><h1>{page.label}</h1><p>{viewing ? "본인 설정과 저장된 매핑을 확인하세요." : page.description}</p></div>{busy&&<span role="status" className="workspace-busy"><span className="busy-dot"/>{busy}</span>}</div>
         {children}
       </div>
     </div>

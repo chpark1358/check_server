@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/select";
 import { UserSettingsPanel } from "@/components/user-settings-panel";
 import { MailDocumentPreview } from "@/components/mail-document-preview";
+import { ViewerWorkspace } from "@/components/viewer-workspace";
 import { WorkspaceShell, WorkspacePanel } from "@/components/workspace-shell";
 import { DetailDrawer } from "@/components/detail-drawer";
 import {
@@ -547,7 +548,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     scheduleRequest.current?.abort();
     googleConnectionRequest.current?.abort();
     historyExportRequest.current?.abort(); historyExportRequest.current = null; setHistoryExportBusy(false);
-    const cleanup = session?.access_token ? apiFetch("/api/solution/logout", { method: "POST", signal: AbortSignal.timeout(5000) }).catch(() => undefined) : Promise.resolve();
+    const cleanup = (currentRole === "admin" || currentRole === "operator") && session?.access_token ? apiFetch("/api/solution/logout", { method: "POST", signal: AbortSignal.timeout(5000) }).catch(() => undefined) : Promise.resolve();
     if (!preview) clearCrmSession(session?.user.id ?? "");
     setAuthPending(true);
     setBusyLabel("로그아웃 중");
@@ -562,11 +563,11 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   }
 
   useEffect(() => {
-    if (!session?.access_token || (activeTab !== "batch" && activeTab !== "mail")) return;
+    if (!session?.access_token || !currentRole || currentRole === "viewer" || (activeTab !== "batch" && activeTab !== "mail")) return;
     void reloadBatchMappings();
     // reloadBatchMappings intentionally uses the current auth token from this session effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.access_token, session?.user.email, activeTab]);
+  }, [session?.access_token, session?.user.email, activeTab, currentRole]);
 
   async function apiFetchWithToken<T>(accessToken: string, path: string, init: RequestInit = {}) {
     if (!allowedTokens.current.has(accessToken)) throw new DOMException("계정이 변경되었습니다.", "AbortError");
@@ -906,28 +907,6 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     if(activeTab==="mail")void loadHistory().catch(()=>setNotice("작업은 완료됐습니다. 최근 이력은 탭을 다시 열어 확인하세요."));
   }
 
-  async function loadHealth(
-    accessToken = session?.access_token,
-    preferences = userPreferences,
-    hydrate = false,
-  ) {
-    if (!accessToken) {
-      return;
-    }
-
-    const response = await apiFetchWithToken<{ zendeskSendMode: "real" | "dry-run"; env: string; role: UserRole }>(
-      accessToken,
-      "/api/health",
-    );
-    setSendMode(response.zendeskSendMode);
-    const preferredSendMode = preferences.defaultSendMode;
-    const safePreferredSendMode = preferredSendMode === "real" && response.zendeskSendMode !== "real" ? "dry-run" : preferredSendMode;
-    if(hydrate){setSelectedSendMode(safePreferredSendMode);setBatchSendMode(safePreferredSendMode);setAutoSolved(preferences.defaultAutoSolved);}
-    else if(response.zendeskSendMode!=="real"){setSelectedSendMode("dry-run");setBatchSendMode("dry-run");}
-    setCurrentRole(response.role);
-    return response.role;
-  }
-
   async function loadEngineerSignatures(
     accessToken = session?.access_token,
     nextSession: Session | null = session,
@@ -953,15 +932,6 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       setEngineerName(next);
       setEngineerSignatureName(response.signatures.find((option) => option.name === next)?.hasSignature === false ? "" : next);
     }
-  }
-
-  async function loadInitialData(
-    accessToken: string,
-    nextSession: Session | null = session,
-    preferences = userPreferences,
-  ) {
-    const role=await loadHealth(accessToken,preferences,true);
-    if(role!=="viewer")await loadEngineerSignatures(accessToken,nextSession,preferences);
   }
 
   function applySavedEngineerSignature(
@@ -1017,9 +987,23 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       allowedTokens.current.add(nextSession.access_token);
       const scope=scopeVersion.current;
       try{
-        const preferences=await loadUserPreferences(nextSession.access_token,nextSession.user.email??null);
-        if(!active||scope!==scopeVersion.current)return;
-        setUserPreferences(preferences);await loadInitialData(nextSession.access_token,nextSession,preferences);
+        const token = nextSession.access_token;
+        const health = await apiFetchWithToken<{ role:UserRole; zendeskSendMode:ZendeskSendMode }>(token, "/api/health");
+        if (!active || scope !== scopeVersion.current) return;
+        if (!["viewer","operator","admin"].includes(health.role)) throw new Error("계정 권한을 확인할 수 없습니다.");
+        // A viewer must not run the local preference migration that can issue PUT.
+        const preferences = health.role === "viewer"
+          ? (await apiFetchWithToken<{preferences: UserPreferences}>(token, "/api/user/preferences")).preferences
+          : await loadUserPreferences(token, nextSession.user.email ?? null);
+        if (!active || scope !== scopeVersion.current) return;
+        setUserPreferences(preferences);
+        setSendMode(health.zendeskSendMode);
+        const mode = health.zendeskSendMode === "real" ? preferences.defaultSendMode : "dry-run";
+        setSelectedSendMode(mode);
+        setBatchSendMode(mode);
+        setAutoSolved(preferences.defaultAutoSolved);
+        setCurrentRole(health.role);
+        if (health.role !== "viewer") await loadEngineerSignatures(token, nextSession, preferences);
         if(preview&&active)setLatestCheckResult(previewCheckResult());
       }catch(cause){if(active&&scope===scopeVersion.current){initializedUser.current=null;setError(cause instanceof Error?cause.message:"기본 정보 조회 실패");}}
     }
@@ -1033,7 +1017,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[supabase,preview]);
   useEffect(()=>{
-    if(!session?.access_token||!currentRole)return;
+    if(!session?.access_token || !currentRole || currentRole==="viewer")return;
     if(activeTab === "schedule") { if(!googleReturn.current&&!googleOperation.current){void loadGoogleConnection();void loadSchedules();} return; }
     if(loadedTabs.current.has(activeTab))return;
     if(activeTab==="history")void loadHistoryOverview();
@@ -1053,7 +1037,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[activeTab,session?.user.id,currentRole]);
   useEffect(()=>{
-    if(activeTab!=="mail"||!generatedDocument?.pdf||generatedPdfToken||busyLabel)return;
+    if(!currentRole || currentRole==="viewer" || activeTab!=="mail"||!generatedDocument?.pdf||generatedPdfToken||busyLabel)return;
     const key=generatedDocument.id+":"+selectedSendMode;
     if(attachmentAttempts.current.has(key))return;
     attachmentAttempts.current.add(key);
@@ -1063,7 +1047,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     });
     // One automatic attempt per document/mode. Recovery is an explicit action.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[activeTab,generatedDocument?.id,generatedDocument?.pdf,generatedPdfToken,selectedSendMode,busyLabel]);
+  },[activeTab,currentRole,generatedDocument?.id,generatedDocument?.pdf,generatedPdfToken,selectedSendMode,busyLabel]);
 
   async function searchOrganizations(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
@@ -2240,6 +2224,23 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   ] as const).flatMap(([key, label, value]) =>
     value === null ? [] : [label + " · 수집 " + collectedServiceText(latestCheckResult, key, latestCheckResult?.flags[key]) + " → 문서 " + (value ? "정상" : "이상")]
   );
+
+  // Keep the operational panels unmounted until the server grants access.
+  if (!restoringSession && session && (!currentRole || currentRole === "viewer")) {
+    return <main className="ops-console min-h-screen bg-background text-foreground">
+      {currentRole === "viewer" ?
+        <ViewerWorkspace key={session.user.id} email={session.user.email || "사용자"} preferences={userPreferences}
+          onSignOut={() => void signOut()}
+          readMappings={async () => readCustomerMappingsSnapshot(await apiFetch<unknown>("/api/user/customer-mappings")).mappings} />
+        : <div className="login-workspace"><p className="login-brand">Check Server</p>
+          <div className="mx-auto mt-16 max-w-sm space-y-4 px-5 py-10 text-center">
+            {error ? <><p role="alert" className="text-sm text-destructive">{error}</p>
+              <Button variant="outline" onClick={()=>window.location.reload()}>다시 확인</Button>
+              <Button variant="ghost" onClick={()=>void signOut()}>로그아웃</Button></>
+              : <p role="status" className="text-sm text-muted-foreground">계정 권한 확인 중…</p>}
+          </div></div>}
+    </main>;
+  }
 
   return (
     <main className="ops-console min-h-screen bg-background text-foreground">

@@ -103,20 +103,20 @@ test("profile lookup failure is fail-closed even with trusted admin metadata", a
 const routes = [
   ["admin/invitations", "POST", "admin"], ["admin/overview", "GET", "admin"],
   ["documents", "GET", "operator"], ["documents/check-report", "POST", "operator"],
-  ["documents/[id]/download", "GET", "viewer"], ["documents/[id]/retry-pdf", "POST", "operator"],
+  ["documents/[id]/download", "GET", "operator"], ["documents/[id]/retry-pdf", "POST", "operator"],
   ["engineer-signatures", "GET", "operator"], ["engineer-signatures", "POST", "admin"],
   ["engineer-signatures/[id]", "DELETE", "admin"], ["health", "GET", "viewer"],
   ["history/audit-logs", "GET", "admin"], ["history/overview", "GET", "operator"],
-  ["history/ticket-sends", "GET", "operator"], ["settings/zendesk", "GET", "viewer"],
+  ["history/ticket-sends", "GET", "operator"], ["settings/zendesk", "GET", "operator"],
   ["settings/zendesk", "POST", "admin"], ["solution/checkup", "POST", "operator"],
   ["solution/login", "POST", "operator"], ["solution/logout", "POST", "operator"],
-  ["user/customer-mappings", "GET", "viewer"], ["user/customer-mappings", "PUT", "viewer"],
-  ["user/preferences", "GET", "viewer"], ["user/preferences", "PUT", "viewer"],
-  ["zendesk/connection", "GET", "admin"], ["zendesk/groups", "GET", "viewer"],
-  ["zendesk/organizations", "GET", "viewer"], ["zendesk/required-fields", "GET", "viewer"],
+  ["user/customer-mappings", "GET", "viewer"], ["user/customer-mappings", "PUT", "operator"],
+  ["user/preferences", "GET", "viewer"], ["user/preferences", "PUT", "operator"],
+  ["zendesk/connection", "GET", "admin"], ["zendesk/groups", "GET", "operator"],
+  ["zendesk/organizations", "GET", "operator"], ["zendesk/required-fields", "GET", "operator"],
   ["zendesk/tickets", "POST", "operator"], ["zendesk/tickets/preview", "POST", "operator"],
   ["zendesk/uploads", "POST", "operator"], ["zendesk/uploads/generated", "POST", "operator"],
-  ["zendesk/users", "GET", "viewer"],
+  ["zendesk/users", "GET", "operator"],
 ];
 
 async function deniedRoute(path, method, role, token) {
@@ -178,8 +178,8 @@ function documentHarness({ role = "operator", owner = USER, expiresAt = "2099-01
   };
 }
 
-test("document download permits owner/viewer and admin but blocks another operator before signing", async () => {
-  for (const [options, expected] of [[{ role: "viewer" }, 302], [{ owner: OTHER }, 403], [{ owner: OTHER, role: "admin" }, 302]]) {
+test("document download requires operator and checks the owner before signing", async () => {
+  for (const [options, expected] of [[{ role: "viewer" }, 403], [{ role: "operator" }, 302], [{ owner: OTHER }, 403], [{ owner: OTHER, role: "admin" }, 302]]) {
     const h = documentHarness(options), response = await h.download();
     assert.equal(response.status, expected);
     assert.equal(h.effects.some(effect => effect[0] === "sign"), expected === 302);
