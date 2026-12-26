@@ -112,48 +112,31 @@ export async function searchZendeskOrganizations(query: string) {
 }
 
 export async function matchZendeskOrganizations(companyName: string | null, serial: string | null) {
-  const normalizedSerial = normalizeSerial(serial);
+  const target = parseSerial(serial);
+  const query = companyName?.trim();
+  const [search, companies] = await Promise.all([
+    target ? searchZendeskOrganizationsBySerial(target) : { records: [], incomplete: false },
+    query && (!target || parseSerial(query) !== target) ? searchZendeskOrganizations(query) : [],
+  ]);
+  // One organization can occur in several search responses. Resolve it once, then
+  // decide uniqueness across both sources, never by the order of the hits.
+  const candidates = dedupeById([...search.records, ...companies]);
   const organizations: Array<Record<string, unknown>> = [];
-  let match: Record<string, unknown> | null = null;
-  let mode: "serial" | "company" = "company";
-
-  if (normalizedSerial) {
-    mode = "serial";
-    const serialCandidates = await searchZendeskOrganizationsBySerial(serial ?? "");
-    for (const organization of serialCandidates) {
-      const enriched = { ...organization };
-      const extracted = extractOrgSerial(enriched);
-      enriched.matched_serial = extracted;
-      organizations.push(enriched);
-      if (!match && normalizeSerial(extracted) === normalizedSerial) {
-        match = enriched;
-      }
-    }
-
-    if (match) {
-      return { organizations, match, mode, serial };
-    }
+  let incomplete = search.incomplete;
+  let conflicting = false;
+  for (const candidate of candidates) {
+    const id = getRecordId(candidate);
+    const detail = id ? await getZendeskOrganization(id) : null;
+    if (!detail || !id || getRecordId(detail) !== id) incomplete = true;
+    const org = detail ?? candidate;
+    const resolved = resolveOrgSerial(org);
+    if (target && resolved.conflict && resolved.values.has(target)) conflicting = true;
+    organizations.push({ ...org, matched_serial: resolved.serial, serial_conflict: resolved.conflict });
   }
-
-  const companyCandidates = companyName?.trim()
-    ? await searchZendeskOrganizations(companyName.trim())
-    : [];
-  for (const organization of companyCandidates) {
-    const organizationId = getRecordId(organization);
-    let detail = organization;
-    if (organizationId) {
-      detail = (await getZendeskOrganization(organizationId)) ?? organization;
-    }
-    const enriched = { ...detail };
-    const extracted = extractOrgSerial(enriched);
-    enriched.matched_serial = extracted;
-    organizations.push(enriched);
-    if (normalizedSerial && normalizeSerial(extracted) === normalizedSerial) {
-      match = enriched;
-    }
-  }
-
-  return { organizations: dedupeById(organizations), match, mode, serial };
+  const matches = target ? organizations.filter(org => org.matched_serial === target) : [];
+  const issue = incomplete ? "incomplete" : conflicting ? "conflict" : matches.length > 1 ? "duplicate" : null;
+  const match = !issue && matches.length === 1 ? matches[0] : null;
+  return { organizations, match, mode: target ? "serial" : "company", serial, issue };
 }
 
 export async function getZendeskOrganization(organizationId: string) {
@@ -167,36 +150,26 @@ export async function getZendeskOrganization(organizationId: string) {
 }
 
 async function searchZendeskOrganizationsBySerial(serial: string) {
-  const trimmed = serial.trim();
-  if (!trimmed) {
-    return [];
-  }
-
-  const normalized = normalizeSerial(trimmed);
-  const digits = normalized.replace(/^LO/i, "");
-  const candidates = [
-    `type:organization Serial:${trimmed}`,
-    `type:organization ${trimmed}`,
-    normalized && normalized !== trimmed ? `type:organization ${normalized}` : "",
-    digits && digits !== normalized ? `type:organization ${digits}` : "",
-    digits ? `type:organization LO${digits}` : "",
-    `type:organization external_id:${trimmed}`,
-  ].filter(Boolean);
-
-  const organizations: Array<Record<string, unknown>> = [];
-  for (const query of [...new Set(candidates)]) {
+  const records: Array<Record<string, unknown>> = [];
+  let incomplete = false;
+  const queries = [
+    `type:organization Serial:${serial}`,
+    `type:organization ${serial}`,
+    `type:organization ${serial.slice(2)}`,
+    `type:organization external_id:${serial}`,
+  ];
+  for (const query of queries) {
     const response = await zendeskFetch(`/api/v2/search.json?${new URLSearchParams({ query })}`);
-    const results = isRecord(response) && Array.isArray(response.results) ? response.results : [];
-    for (const item of results) {
-      if (isRecord(item) && (!item.result_type || item.result_type === "organization")) {
-        const organizationId = getRecordId(item);
-        const detail = organizationId ? (await getZendeskOrganization(organizationId)) ?? item : item;
-        organizations.push(detail);
-      }
+    if (!isRecord(response) || !Array.isArray(response.results)) {
+      incomplete = true;
+      continue;
+    }
+    if (response.next_page || Number(response.count) > response.results.length) incomplete = true;
+    for (const item of response.results) {
+      if (isRecord(item) && (!item.result_type || item.result_type === "organization")) records.push(item);
     }
   }
-
-  return dedupeById(organizations);
+  return { records, incomplete };
 }
 
 export async function getZendeskUsersByOrganization(organizationId: string) {
@@ -792,50 +765,40 @@ function ticketRecencyWeight(value: unknown) {
   return 1;
 }
 
-function extractOrgSerial(organization: Record<string, unknown>) {
-  for (const key of ["serial", "Serial", "serial_number", "serialNumber", "external_id", "name", "details", "notes"]) {
-    const value = organization[key];
-    const serial = extractSerialFromText(value);
-    if (serial) {
-      return serial;
-    }
-  }
-
-  const fields = organization.organization_fields;
-  if (isRecord(fields)) {
-    for (const [key, value] of Object.entries(fields)) {
-      const serial = extractSerialFromText(value);
-      if (serial && (key.toLowerCase().includes("serial") || /^lo?\d{5,}$/i.test(serial))) {
-        return serial;
-      }
-    }
-  }
-
-  return "";
+// Keep leading zeroes. Only designated serial fields may contain bare digits.
+function parseSerial(value: unknown) {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const match = String(value).trim().match(/^(?:LO[-_\s]*)?(\d{4,})$/i);
+  return match ? `LO${match[1]}` : null;
 }
 
-function normalizeSerial(value: unknown) {
-  return String(value ?? "").replace(/[^A-Za-z0-9]/g, "").toUpperCase().replace(/^LO(?=\d)/, "");
-}
-
-function extractSerialFromText(value: unknown) {
-  const text = String(value ?? "").trim();
-  if (!text) {
-    return "";
+function resolveOrgSerial(org: Record<string, unknown>) {
+  const fields = isRecord(org.organization_fields) ? org.organization_fields : {};
+  const explicit = [
+    org.serial, org.Serial, org.serial_number, org.serialNumber,
+    ...Object.entries(fields).filter(([key]) => /serial|시리얼/i.test(key)).map(([, value]) => value),
+  ].filter(value => value != null && String(value).trim() !== "");
+  const values = new Set<string>();
+  let invalid = false;
+  for (const value of explicit) {
+    const parsed = parseSerial(value);
+    if (parsed) values.add(parsed);
+    else invalid = true;
   }
-
-  const normalized = normalizeSerial(text);
-  if (/^LO\d{5,}$/i.test(normalized)) {
-    return normalized;
+  // A human-readable name, a ticket number in notes, and an arbitrary numeric
+  // external ID must not stand in for an inspection serial.
+  const external = String(org.external_id ?? "").trim();
+  if (/^LO/i.test(external)) {
+    const parsed = parseSerial(external);
+    if (parsed) values.add(parsed);
   }
-
-  const loMatch = text.match(/\bLO[-_\s]*(\d{5,})\b/i);
-  if (loMatch) {
-    return `LO${loMatch[1]}`;
+  if (!explicit.length && !values.size) {
+    for (const match of String(org.name ?? "").matchAll(/\bLO[-_\s]*(\d{4,})\b/gi)) {
+      values.add(`LO${match[1]}`);
+    }
   }
-
-  const digitMatch = text.match(/\b\d{5,}\b/);
-  return digitMatch ? digitMatch[0] : text;
+  const conflict = invalid || values.size > 1;
+  return { values, conflict, serial: conflict ? "" : [...values][0] ?? "" };
 }
 
 function getRecordId(record: unknown) {

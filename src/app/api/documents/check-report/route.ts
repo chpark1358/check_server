@@ -22,7 +22,7 @@ import { loadEngineerSignatureBuffer } from "@/lib/server/engineer-signatures";
 import { inferDocumentServerModel } from "@/lib/server-model";
 import { isRetiredEngineerName } from "@/lib/engineer-roster";
 import { normalizeCheckResult } from "@/lib/server/check-result";
-import { CHECK_RAW_PATHS, checkFieldIssue, isCheckFieldUnknown, pickCheckValue, readCheckBoolean, type CheckFieldKey, type CheckResultQuality } from "@/lib/check-result-quality";
+import { CHECK_RAW_PATHS, diskUsageTone, checkFieldIssue, isCheckFieldUnknown, pickCheckValue, readCheckBoolean, type CheckFieldKey, type CheckResultQuality } from "@/lib/check-result-quality";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -72,6 +72,7 @@ type ReportContext = {
   memTotalText: string;
   memActualText: string;
   loadSummary: string;
+  diskNormal: boolean | null;
   diskRoot: string;
   diskHome: string;
   diskStorage: string;
@@ -276,6 +277,15 @@ function buildReportContext(body: Record<string, unknown>): ReportContext {
     throw new ApiError(400, "CHECK_REPORT_SOURCE_INVALID", "원본 점검 데이터의 시리얼이 없거나 일치하지 않습니다. 점검 데이터를 다시 조회하세요.");
   }
   const quality = result.quality!;
+  const partitionStates = (["root", "home", "storage"] as const).map(key => {
+    if (isCheckFieldUnknown(result, `disks.${key}.usedPercent`)) return "unknown";
+    return diskUsageTone(result.disks[key].usedPercent);
+  });
+  const diskNormal = partitionStates.some(tone => tone === "warning" || tone === "danger")
+    ? false
+    : partitionStates.includes("unknown") || (["root", "home", "storage"] as const).some(key =>
+      isCheckFieldUnknown(result, `disks.${key}.size`) || isCheckFieldUnknown(result, `disks.${key}.used`))
+      ? null : true;
   const manual = isRecord(body.manual) ? body.manual : {};
   const { license, versions, system, disks, flags: rawFlags } = result;
   const rawLogData = parseLogData(raw.logData);
@@ -402,6 +412,7 @@ function buildReportContext(body: Record<string, unknown>): ReportContext {
     loadSummary: (["load1", "load5", "load15"] as const)
       .map((key) => fieldText(`system.${key}`, formatLoadAverage(numberValue(system[key]))))
       .join(" / "),
+    diskNormal,
     diskRoot: formatDisk(isRecord(disks.root) ? disks.root : {}, "root", fieldText),
     diskHome: formatDisk(isRecord(disks.home) ? disks.home : {}, "home", fieldText),
     diskStorage: formatDisk(isRecord(disks.storage) ? disks.storage : {}, "storage", fieldText),
@@ -676,7 +687,7 @@ function buildResultCheckMap(context: ReportContext): Record<string, boolean | n
     "Memory 사용량 확인": known("system.memTotalGb", "system.memUsagePercent"),
     "Load average(시스템부하율) 확인": known("system.load1", "system.load5", "system.load15"),
     "시스템부하율 확인": known("system.load1", "system.load5", "system.load15"),
-    "디스크 사용량 확인": known("disks.root.size", "disks.root.usedPercent", "disks.home.size", "disks.home.usedPercent", "disks.storage.size", "disks.storage.usedPercent"),
+    "디스크 사용량 확인": context.diskNormal,
     "인사연동 사용 여부": known("hrSync"),
   };
 }

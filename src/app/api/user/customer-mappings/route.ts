@@ -23,7 +23,7 @@ export function GET(request: NextRequest) {
 
 export function PUT(request: NextRequest) {
   return withApiHandler(request, async (requestId) => {
-    const auth = await requireRole(request, requestId, "viewer");
+    const auth = await requireRole(request, requestId, "operator");
     const body = await readJsonObject(request);
     const replacement = parseCustomerMappingsReplacement(body);
     return apiOk(requestId, await replaceCustomerMappings(auth.supabase, auth.user.id, replacement));

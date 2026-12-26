@@ -22,6 +22,48 @@ test("production validation page stops before rendering authenticated tooling", 
   assert.equal(renders, 0);
 });
 
+const {inspectOwnedPdf}=load("../src/lib/validation/document-access.ts");
+const validPdf={id:"11111111-1111-4111-a111-111111111111",createdBy:"owner",expiresAt:"2030-01-02T00:00:00Z",pdf:{fileName:"private.pdf"}};
+function checkPdf(state,documents,response) {
+  const calls=[];
+  const result=inspectOwnedPdf(state,"owner",async (p,manual)=>{
+    calls.push([p,manual]);
+    if (calls.length===1) return Response.json({documents,asOf:"2030-01-01T00:00:00Z"});
+    return response;
+  });
+  return {result,calls};
+}
+
+test("a current PDF must be owned and return a manual redirect without following it",async()=>{
+  const {result,calls}=checkPdf("available",[validPdf],{type:"opaqueredirect",status:0});
+  const {row,id}=await result;
+  assert.equal(row.pass,true);
+  assert.equal(id,validPdf.id);
+  assert.equal(JSON.stringify(row).includes(id),false);
+  assert.equal(JSON.stringify(row).includes("private.pdf"),false);
+  assert.deepEqual(calls,[["/api/documents?limit=1&range=all&status=pdf_success&expiry=available",false],["/api/documents/"+validPdf.id+"/download?type=pdf&mode=preview",true]]);
+  assert.equal((await checkPdf("available",[validPdf],new Response(null,{status:410})).result).row.pass,false);
+});
+
+test("expired PDF requires 410, never a redirect, including the expiry boundary",async()=>{
+  const doc={...validPdf,expiresAt:"2030-01-01T00:00:00Z"};
+  const {result,calls}=checkPdf("expired",[doc],new Response(null,{status:410}));
+  assert.equal((await result).row.pass,true);
+  assert.ok(calls[0][0].endsWith("expiry=expired"));
+  assert.equal((await checkPdf("expired",[doc],{type:"opaqueredirect",status:0}).result).row.pass,false);
+  assert.equal((await checkPdf("expired",[doc],new Response(null,{status:403})).result).row.pass,false);
+});
+
+test("missing, malformed, wrong-owner and wrong-period candidates do not issue download requests",async()=>{
+  for(const rows of [[],null,[null],[validPdf,validPdf],...[{id:"../foreign"},{createdBy:"foreign"},{pdf:null},{expiresAt:"bad"},{expiresAt:"2029-12-31"}].map(patch=>[{...validPdf,...patch}])]){
+    const {result,calls}=checkPdf("available",rows);
+    const {row}=await result;
+    assert.equal(row.pass,false);
+    if (rows?.length===0) assert.equal(row.actual,"대상 없음");
+    assert.equal(calls.length,1);
+  }
+});
+
 const searchLoad = load("../src/lib/validation/search-load.ts");
 const { readSearchResponse, parseSearchServerTiming } = load("../src/lib/validation/search-response.ts", { "./search-load": searchLoad });
 test("search transport extracts each real response schema without exporting business data", async () => {

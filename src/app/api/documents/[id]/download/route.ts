@@ -25,7 +25,7 @@ type GeneratedDocumentRow = {
 
 export function GET(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   return withApiHandler(request, async (requestId) => {
-    const auth = await requireRole(request, requestId, "viewer");
+    const auth = await requireRole(request, requestId, "operator");
     const { id } = await context.params;
     if (!isUuid(id)) {
       throw new ApiError(400, "INVALID_DOCUMENT_ID", "문서 ID 형식이 올바르지 않습니다.");

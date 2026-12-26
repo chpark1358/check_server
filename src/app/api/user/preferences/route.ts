@@ -65,7 +65,7 @@ export function GET(request: NextRequest) {
 
 export function PUT(request: NextRequest) {
   return withApiHandler(request, async (requestId) => {
-    const auth = await requireRole(request, requestId, "viewer");
+    const auth = await requireRole(request, requestId, "operator");
     const body = await readJsonObject(request);
     const preferences = normalizePreferences(body.preferences);
     const result = await savePreferences(auth.supabase, auth.user.id, preferences);

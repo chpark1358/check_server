@@ -43,6 +43,33 @@ function rowCells(xml, label) {
   return Array.from(row.matchAll(/<w:tc(?:\s|>)[\s\S]*?<\/w:tc>/g), match => text(match[0]));
 }
 
+test("disk grades come from the measured maximum, including the 80 and 90 percent boundaries", async () => {
+  const input = () => ({
+    ...base(),rootDirectoryUsage:0,homeDirectoryUsage:30,storageDirectoryUsage:42,
+    rootDirectoryUsed:"0GB",homeDirectoryUsed:"30GB",storageDirectoryUsed:"42GB",
+    rootDirectorySize:"100GB",homeDirectorySize:"100GB",storageDirectorySize:"100GB",
+  });
+  for (const [extra,expected] of [
+    [{},true],[{homeDirectoryUsage:79.9},true],[{storageDirectoryUsage:80},false],
+    [{rootDirectoryUsage:90},false],[{homeDirectoryUsage:91},false],
+    [{homeDirectoryUsage:101},null],[{storageDirectoryUsage:undefined},null],
+    [{rootDirectorySize:"-"},null],[{storageDirectoryUsed:"-"},null],
+    [{homeDirectoryUsage:91,storageDirectoryUsage:null},false],
+  ]) {
+    const source = body({...input(),...extra});
+    source.checkResult.disks.home.usedPercent = 0;
+    const ctx = report.buildReportContext(source);
+    assert.equal(report.buildResultCheckMap(ctx)["디스크 사용량 확인"],expected);
+    const xml = new PizZip(await report.buildDocx(ctx, {})).file("word/document.xml").asText();
+    const cells = rowCells(xml,"디스크 사용량 확인");
+    assert.equal(cells[2].includes("✓"),expected===true);
+    assert.equal(cells[3].includes("✓"),expected===false);
+    assert.match(cells.at(-1),/\/storage :/);
+    assert.doesNotMatch(cells.at(-1),/\/home\/storage/);
+    if (extra.homeDirectoryUsage===91) assert.match(cells.at(-1),/91%/);
+  }
+});
+
 test("memory capacity matches desktop reporting while preserving the CRM reading and usage", async () => {
   for (const [rawGb, expected] of [[3,4], [7,8], [15,16], ["31 GB",32], [63,64], [127,128], [255,256],
     [8,8], [16,16], [24,24], [32,32], [15.5,15.5], [0,0]]) {

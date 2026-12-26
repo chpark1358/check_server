@@ -67,7 +67,7 @@ function harness({ missing = [], row = baseRow, readError = null, returnedOverri
       ApiError, apiOk: (_id, value) => value,
       isRecord: value => Boolean(value && typeof value === "object" && !Array.isArray(value)),
       readJsonObject: async request => request.body,
-      requireRole: async (_request, _id, role) => { assert.equal(role, "viewer"); return { user: { id: "test-user" }, supabase }; },
+      requireRole: async (_request, _id, role) => { assert.equal(role, Object.hasOwn(_request, "body") ? "operator" : "viewer"); return { user: { id: "test-user" }, supabase }; },
       withApiHandler: (_request, fn) => fn("test-request"),
     },
   });

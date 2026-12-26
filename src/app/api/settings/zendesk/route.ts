@@ -13,7 +13,7 @@ export const runtime = "nodejs";
 
 export function GET(request: NextRequest) {
   return withApiHandler(request, async (requestId) => {
-    const auth = await requireRole(request, requestId, "viewer");
+    const auth = await requireRole(request, requestId, "operator");
     const settings = await getZendeskSettings(auth.supabase);
     return apiOk(requestId, { settings });
   });

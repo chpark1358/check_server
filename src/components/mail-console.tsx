@@ -30,6 +30,7 @@ import {
 } from "@/components/ui/select";
 import { UserSettingsPanel } from "@/components/user-settings-panel";
 import { MailDocumentPreview } from "@/components/mail-document-preview";
+import { ViewerWorkspace } from "@/components/viewer-workspace";
 import { WorkspaceShell, WorkspacePanel } from "@/components/workspace-shell";
 import { DetailDrawer } from "@/components/detail-drawer";
 import {
@@ -41,8 +42,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { inferDocumentServerModel, normalizeServerModelText } from "@/lib/server-model";
-import { RefreshCw, Search, ChevronRight, FileText, Send, SlidersHorizontal, X, Check } from "lucide-react";
+import { RefreshCw, Search, Server, Building2, UserRound, ArrowRight, FileCheck2, RotateCcw, ChevronRight, FileText, Send, SlidersHorizontal, X, Check } from "lucide-react";
 import { HistoryPanel, type HistoryOverview } from "@/components/history-panel";
+import { SchedulePanel } from "@/components/schedule-panel";
+import { GoogleSheetConnection } from "@/components/google-sheet-connection";
+import type { GoogleConnectionStatus } from "@/lib/google-oauth-types";
+import { defaultScheduleFilters, type ScheduleFilters, type ScheduleOverview } from "@/lib/schedule-types";
 import { collectHistoryExport, HISTORY_PAGE_SIZES } from "@/lib/history-export";
 import { DocumentLibraryPanel } from "@/components/document-library-panel";
 import { createPreviewApi, previewSession, previewCheckResult } from "@/lib/preview/api";
@@ -64,6 +69,7 @@ type Organization = {
   details?: string | null;
   external_id?: string | null;
   matched_serial?: string | null;
+  serial_conflict?: boolean;
   organization_fields?: Record<string, unknown> | null;
 };
 
@@ -147,7 +153,7 @@ type ApiSuccess<T> = T & {
 
 type ZendeskSendMode = "real" | "dry-run";
 type UserRole = "viewer" | "operator" | "admin";
-type MainTab = "check" | "batch" | "mail" | "history" | "documents" | "settings" | "admin";
+type MainTab = "schedule" | "check" | "batch" | "mail" | "history" | "documents" | "settings" | "admin";
 
 type UserPreferences = {
   defaultEngineerName: string;
@@ -269,6 +275,19 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   const signingOut = useRef(false);
   const historyRequest = useRef<AbortController | null>(null);
   const historyExportRequest = useRef<AbortController | null>(null);
+  const scheduleRequest = useRef<AbortController | null>(null);
+  const googleConnectionRequest = useRef<AbortController | null>(null);
+  const googleReturn = useRef<{result:string|null;error:string|null}|null>(null);
+  const googleOperation = useRef(false);
+  const [googleConnection,setGoogleConnection] = useState<GoogleConnectionStatus|null>(null);
+  const [googleConnectionLoading,setGoogleConnectionLoading] = useState(false);
+  const [googleConnectionBusy,setGoogleConnectionBusy] = useState(false);
+  const [googleConnectionError,setGoogleConnectionError] = useState<string|null>(null);
+  const [googleConnectionNotice,setGoogleConnectionNotice] = useState<string|null>(null);
+  const [scheduleOverview, setScheduleOverview] = useState<ScheduleOverview | null>(null);
+  const [scheduleFilters, setScheduleFilters] = useState<ScheduleFilters>({...defaultScheduleFilters});
+  const [scheduleLoading, setScheduleLoading] = useState(false);
+  const [scheduleError, setScheduleError] = useState<{message:string;status?:number} | null>(null);
   const documentRequest = useRef<AbortController | null>(null);
   const attachmentAttempts = useRef(new Set<string>());
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -356,6 +375,13 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   const [engineerName, setEngineerName] = useState("");
   const [engineerSignatureName, setEngineerSignatureName] = useState("");
   const [documentOpinion, setDocumentOpinion] = useState("");
+  const [documentLocked, setDocumentLocked] = useState(false);
+  const [reviewPdf, setReviewPdf] = useState<boolean | null>(null);
+  const [reviewBatch, setReviewBatch] = useState(false);
+  const [reviewLibraryItem, setReviewLibraryItem] = useState<DocumentLibraryItem | null>(null);
+  const reportConfig = useRef<HTMLElement>(null);
+  const checkResults = useRef<HTMLElement>(null);
+  const mailDrafts = useRef(new Map<string, { subject: string; body: string; requesterEmail: string; cc: string | null; subjectDirty: boolean; bodyDirty: boolean }>());
   const [batchDocumentOpinion, setBatchDocumentOpinion] = useState("");
   const [documentIptablesOk, setDocumentIptablesOk] = useState<boolean | null>(null);
   const [documentAgentOk, setDocumentAgentOk] = useState<boolean | null>(null);
@@ -407,8 +433,9 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   }, [settings]);
 
   const sendRecipientsLocked = sendRecipientSnapshot?.key === idempotencyKey;
+  const mailSerial = latestCheckResult?.serial || generatedDocument?.serial || (selectedOrg ? getOrgSerial(selectedOrg) : "");
   const singleMapping = findSingleRecipientMapping(batchMappings, {
-    serial: latestCheckResult?.serial || generatedDocument?.serial || "",
+    serial: mailSerial,
     companyName: latestCheckResult?.companyName || generatedDocument?.companyName || selectedOrg?.name || "",
     organizationId: selectedOrg ? String(selectedOrg.id) : "",
     requesterEmail,
@@ -483,8 +510,14 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     targetVersion.current += 1; recipientVersion.current += 1; allowedTokens.current.clear();
     historyRequest.current?.abort(); historyExportRequest.current?.abort(); documentRequest.current?.abort();
     historyExportRequest.current = null;
+    scheduleRequest.current?.abort(); setScheduleOverview(null); setScheduleLoading(false); setScheduleError(null);
+    googleConnectionRequest.current?.abort(); googleOperation.current=false;
+    setGoogleConnection(null);setGoogleConnectionLoading(false);setGoogleConnectionBusy(false);setGoogleConnectionError(null);setGoogleConnectionNotice(null);
+    setScheduleFilters({...defaultScheduleFilters});
     setHistoryExportBusy(false); setHistoryExportError(null); setHistoryExportNotice(null); setHistoryExportCount(0);
     loadedTabs.current.clear(); attachmentAttempts.current.clear();
+    mailDrafts.current.clear();
+    setDocumentOpinion(""); setDocumentLocked(false); setReviewPdf(null); setReviewBatch(false); setReviewLibraryItem(null);
     setLatestCheckResult(null); setGeneratedDocument(null); setGeneratedAttachmentTokens([]);
     setSelectedOrg(null); setOrganizations([]); setUsers([]); setMatchedSerial(null);
     setRequesterEmail(""); setRequesterName(""); setCcOverride(null); setSendRecipientSnapshot(null); setAttachments([]);
@@ -512,8 +545,10 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   }
   async function signOut() {
     signingOut.current = true;
+    scheduleRequest.current?.abort();
+    googleConnectionRequest.current?.abort();
     historyExportRequest.current?.abort(); historyExportRequest.current = null; setHistoryExportBusy(false);
-    const cleanup = session?.access_token ? apiFetch("/api/solution/logout", { method: "POST", signal: AbortSignal.timeout(5000) }).catch(() => undefined) : Promise.resolve();
+    const cleanup = (currentRole === "admin" || currentRole === "operator") && session?.access_token ? apiFetch("/api/solution/logout", { method: "POST", signal: AbortSignal.timeout(5000) }).catch(() => undefined) : Promise.resolve();
     if (!preview) clearCrmSession(session?.user.id ?? "");
     setAuthPending(true);
     setBusyLabel("로그아웃 중");
@@ -528,11 +563,11 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   }
 
   useEffect(() => {
-    if (!session?.access_token || (activeTab !== "batch" && activeTab !== "mail")) return;
+    if (!session?.access_token || !currentRole || currentRole === "viewer" || (activeTab !== "batch" && activeTab !== "mail")) return;
     void reloadBatchMappings();
     // reloadBatchMappings intentionally uses the current auth token from this session effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.access_token, session?.user.email, activeTab]);
+  }, [session?.access_token, session?.user.email, activeTab, currentRole]);
 
   async function apiFetchWithToken<T>(accessToken: string, path: string, init: RequestInit = {}) {
     if (!allowedTokens.current.has(accessToken)) throw new DOMException("계정이 변경되었습니다.", "AbortError");
@@ -752,6 +787,96 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     historyExportRequest.current = null; setHistoryExportBusy(false); setHistoryExportCount(0);
     setHistoryExportNotice("다운로드를 취소했습니다. 파일은 저장하지 않았습니다.");
   }
+  async function loadSchedules(filters = scheduleFilters) {
+    const accessToken = session?.access_token;
+    if (!accessToken || signingOut.current) return;
+    scheduleRequest.current?.abort();
+    const controller = new AbortController(); scheduleRequest.current = controller;
+    const version = scopeVersion.current;
+    const requested = {...filters};
+    const params = new URLSearchParams({range:requested.range,category:requested.category,q:requested.q,page:String(requested.page),pageSize:String(requested.pageSize)});
+    if (requested.range === "custom") { params.set("from",requested.from); params.set("to",requested.to); }
+    setScheduleLoading(true); setScheduleError(null);
+    try {
+      const response = await apiFetchWithToken<ScheduleOverview>(accessToken, "/api/schedules?" + params, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]), cache: "no-store",
+      });
+      if (controller.signal.aborted || version !== scopeVersion.current) return;
+      setScheduleOverview(response);
+      setScheduleFilters(current => JSON.stringify(current) === JSON.stringify(requested) ? response.filters : current);
+      if(response.status === "access_denied" || response.status === "unconfigured")void loadGoogleConnection(true);
+    } catch (cause) {
+      if (controller.signal.aborted || version !== scopeVersion.current) return;
+      const status = typeof cause === "object" && cause !== null && "status" in cause ? Number(cause.status) : undefined;
+      if (status === 401 || status === 403) setScheduleOverview(null);
+      setScheduleError({status,message: cause instanceof Error && cause.name !== "TimeoutError" ? cause.message : "일정을 불러오는 시간이 초과되었습니다. 다시 시도해 주세요."});
+    } finally {
+      if (!controller.signal.aborted && version === scopeVersion.current) setScheduleLoading(false);
+    }
+  }
+  function searchSchedules() {
+    const next = {...scheduleFilters,page:1}; setScheduleFilters(next); void loadSchedules(next);
+  }
+  function changeSchedulePage(page: number) {
+    const next = {...(scheduleOverview?.filters ?? scheduleFilters),page};
+    setScheduleFilters(next); void loadSchedules(next);
+  }
+  async function loadGoogleConnection(preserveMessage = false) {
+    const token=session?.access_token;if(!token||signingOut.current)return;
+    googleConnectionRequest.current?.abort();const controller=new AbortController();googleConnectionRequest.current=controller;
+    const scope=scopeVersion.current;setGoogleConnectionLoading(true);if(!preserveMessage)setGoogleConnectionError(null);
+    try {
+      const result=await apiFetchWithToken<{connection:GoogleConnectionStatus}>(token,"/api/google/oauth/connection",{signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20_000)]),cache:"no-store"});
+      if(controller.signal.aborted||scope!==scopeVersion.current)return;
+      setGoogleConnection(result.connection);
+      if(result.connection.status!=="connected"){scheduleRequest.current?.abort();setScheduleOverview(null);setScheduleLoading(false);}
+    }catch(cause){
+      if(!controller.signal.aborted&&scope===scopeVersion.current){setGoogleConnection(null);setScheduleOverview(null);setGoogleConnectionError(cause instanceof Error?cause.message:"Google 연결 상태를 확인하지 못했습니다.");}
+    }finally{if(!controller.signal.aborted&&scope===scopeVersion.current)setGoogleConnectionLoading(false);}
+  }
+  async function connectGoogle() {
+    if(preview){setGoogleConnectionNotice("가상 프리뷰에서는 실제 Google 로그인과 동의를 실행하지 않습니다.");return;}
+    if(googleOperation.current||signingOut.current)return;
+    googleOperation.current=true;const scope=scopeVersion.current;
+    googleConnectionRequest.current?.abort();setGoogleConnectionLoading(false);
+    setGoogleConnectionBusy(true);setGoogleConnectionError(null);setGoogleConnectionNotice(null);
+    try {
+      const response=await apiFetch<{authorizationUrl:string}>("/api/google/oauth/start",{method:"POST",body:"{}",signal:AbortSignal.timeout(25_000)});
+      if(scope!==scopeVersion.current||signingOut.current)return;
+      const target=new URL(response.authorizationUrl);
+      if(target.protocol!=="https:"||target.hostname!=="accounts.google.com"||target.pathname!=="/o/oauth2/v2/auth")throw new Error("Google 연결 주소를 확인하지 못했습니다.");
+      window.location.assign(target.href);
+    }catch(cause){if(scope===scopeVersion.current)setGoogleConnectionError(cause instanceof Error?cause.message:"Google 연결을 시작하지 못했습니다.");}
+    finally{if(scope===scopeVersion.current){googleOperation.current=false;setGoogleConnectionBusy(false);}}
+  }
+  async function disconnectGoogle() {
+    if(googleOperation.current||signingOut.current)return;
+    googleOperation.current=true;const scope=scopeVersion.current;
+    googleConnectionRequest.current?.abort();setGoogleConnectionLoading(false);
+    scheduleRequest.current?.abort();setScheduleLoading(false);
+    setGoogleConnectionBusy(true);setGoogleConnectionError(null);setGoogleConnectionNotice(null);
+    try {
+      const result=await apiFetch<{connection:GoogleConnectionStatus}>("/api/google/oauth/connection",{method:"DELETE",signal:AbortSignal.timeout(20_000)});
+      if(scope!==scopeVersion.current)return;
+      scheduleRequest.current?.abort();setScheduleOverview(null);setScheduleLoading(false);setScheduleError(null);
+      setGoogleConnection(result.connection);setGoogleConnectionNotice("이 점검 사이트의 Google 연결을 해제했습니다.");
+    }catch(cause){if(scope===scopeVersion.current)setGoogleConnectionError(cause instanceof Error?cause.message:"Google 연결을 해제하지 못했습니다.");}
+    finally{if(scope===scopeVersion.current){googleOperation.current=false;setGoogleConnectionBusy(false);}}
+  }
+  async function completeGoogleConnection(result: string) {
+    if(googleOperation.current||signingOut.current)return;
+    googleOperation.current=true;const scope=scopeVersion.current;
+    googleConnectionRequest.current?.abort();setGoogleConnectionLoading(false);
+    scheduleRequest.current?.abort();setScheduleLoading(false);
+    setGoogleConnectionBusy(true);setGoogleConnectionError(null);setGoogleConnectionNotice(null);
+    try {
+      const response=await apiFetch<{connection:GoogleConnectionStatus}>("/api/google/oauth/complete",{method:"POST",body:JSON.stringify({result}),signal:AbortSignal.timeout(45_000)});
+      if(scope!==scopeVersion.current)return;
+      setGoogleConnection(response.connection);setGoogleConnectionNotice("Google 계정을 연결했습니다. 일정은 ‘다시 확인’을 눌러 조회할 수 있습니다.");
+      scheduleRequest.current?.abort();setScheduleOverview(null);setScheduleLoading(false);setScheduleError(null);
+    }catch(cause){if(scope===scopeVersion.current){setGoogleConnectionError(cause instanceof Error?cause.message:"Google 연결을 완료하지 못했습니다. 다시 연결해 주세요.");void loadGoogleConnection(true);}}
+    finally{if(scope===scopeVersion.current){googleOperation.current=false;setGoogleConnectionBusy(false);}}
+  }
   async function loadDocumentLibrary(accessToken=session?.access_token,cursor:string|null=null,page=0,filters={query:documentQuery,attached:documentAttachedFilter,status:documentStatusFilter,expiry:documentExpiryFilter,range:documentCreatedRange}){
     if(!accessToken)return;
     documentRequest.current?.abort();const controller=new AbortController();documentRequest.current=controller;
@@ -782,28 +907,6 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     if(activeTab==="mail")void loadHistory().catch(()=>setNotice("작업은 완료됐습니다. 최근 이력은 탭을 다시 열어 확인하세요."));
   }
 
-  async function loadHealth(
-    accessToken = session?.access_token,
-    preferences = userPreferences,
-    hydrate = false,
-  ) {
-    if (!accessToken) {
-      return;
-    }
-
-    const response = await apiFetchWithToken<{ zendeskSendMode: "real" | "dry-run"; env: string; role: UserRole }>(
-      accessToken,
-      "/api/health",
-    );
-    setSendMode(response.zendeskSendMode);
-    const preferredSendMode = preferences.defaultSendMode;
-    const safePreferredSendMode = preferredSendMode === "real" && response.zendeskSendMode !== "real" ? "dry-run" : preferredSendMode;
-    if(hydrate){setSelectedSendMode(safePreferredSendMode);setBatchSendMode(safePreferredSendMode);setAutoSolved(preferences.defaultAutoSolved);}
-    else if(response.zendeskSendMode!=="real"){setSelectedSendMode("dry-run");setBatchSendMode("dry-run");}
-    setCurrentRole(response.role);
-    return response.role;
-  }
-
   async function loadEngineerSignatures(
     accessToken = session?.access_token,
     nextSession: Session | null = session,
@@ -831,15 +934,6 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     }
   }
 
-  async function loadInitialData(
-    accessToken: string,
-    nextSession: Session | null = session,
-    preferences = userPreferences,
-  ) {
-    const role=await loadHealth(accessToken,preferences,true);
-    if(role!=="viewer")await loadEngineerSignatures(accessToken,nextSession,preferences);
-  }
-
   function applySavedEngineerSignature(
     nextSession: Session | null,
     options: EngineerSignatureOption[],
@@ -857,6 +951,31 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   }
 
   useEffect(()=>{
+    if(preview)return;
+    const url=new URL(window.location.href);
+    if(!url.searchParams.has("google_oauth_result")&&!url.searchParams.has("google_oauth_error"))return;
+    const results=url.searchParams.getAll("google_oauth_result");
+    const errors=url.searchParams.getAll("google_oauth_error");
+    const result=results.length===1&&/^[A-Za-z0-9_-]{20,128}$/.test(results[0])?results[0]:null;
+    googleReturn.current={result,error:errors.length===1?errors[0]:result?null:"invalid_callback"};
+    url.searchParams.delete("google_oauth_result");url.searchParams.delete("google_oauth_error");
+    window.history.replaceState(window.history.state,"",url.pathname+url.search+"#schedule");
+    setActiveTab("schedule");
+  },[preview]);
+  useEffect(()=>{
+    if(!session?.access_token||!currentRole||!googleReturn.current)return;
+    const returned=googleReturn.current;googleReturn.current=null;
+    if(returned.error||!returned.result){
+      const cancelled=returned.error==="cancelled"||returned.error==="access_denied";
+      setGoogleConnectionNotice(cancelled?"Google 연결을 취소했습니다. 기존 연결은 유지됩니다.":"Google 연결을 완료하지 못했습니다. 연결 상태를 확인한 뒤 다시 시도해 주세요.");
+      void loadGoogleConnection(true);return;
+    }
+    if(currentRole!=="admin"){setGoogleConnectionError("Google 연결을 시작한 관리자 계정으로 다시 로그인해 연결해 주세요.");return;}
+    void completeGoogleConnection(returned.result);
+    // A one-time callback is consumed only after the app restores its current user and role.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[session?.user.id,currentRole]);
+  useEffect(()=>{
     let active=true;
     async function initialize(nextSession:Session|null){
       if(!active)return;
@@ -868,23 +987,39 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       allowedTokens.current.add(nextSession.access_token);
       const scope=scopeVersion.current;
       try{
-        const preferences=await loadUserPreferences(nextSession.access_token,nextSession.user.email??null);
-        if(!active||scope!==scopeVersion.current)return;
-        setUserPreferences(preferences);await loadInitialData(nextSession.access_token,nextSession,preferences);
+        const token = nextSession.access_token;
+        const health = await apiFetchWithToken<{ role:UserRole; zendeskSendMode:ZendeskSendMode }>(token, "/api/health");
+        if (!active || scope !== scopeVersion.current) return;
+        if (!["viewer","operator","admin"].includes(health.role)) throw new Error("계정 권한을 확인할 수 없습니다.");
+        // A viewer must not run the local preference migration that can issue PUT.
+        const preferences = health.role === "viewer"
+          ? (await apiFetchWithToken<{preferences: UserPreferences}>(token, "/api/user/preferences")).preferences
+          : await loadUserPreferences(token, nextSession.user.email ?? null);
+        if (!active || scope !== scopeVersion.current) return;
+        setUserPreferences(preferences);
+        setSendMode(health.zendeskSendMode);
+        const mode = health.zendeskSendMode === "real" ? preferences.defaultSendMode : "dry-run";
+        setSelectedSendMode(mode);
+        setBatchSendMode(mode);
+        setAutoSolved(preferences.defaultAutoSolved);
+        setCurrentRole(health.role);
+        if (health.role !== "viewer") await loadEngineerSignatures(token, nextSession, preferences);
         if(preview&&active)setLatestCheckResult(previewCheckResult());
       }catch(cause){if(active&&scope===scopeVersion.current){initializedUser.current=null;setError(cause instanceof Error?cause.message:"기본 정보 조회 실패");}}
     }
-    if(preview){void initialize(previewSession);return()=>{active=false;initializedUser.current=null;scopeVersion.current+=1;historyExportRequest.current?.abort();};}
+    if(preview){void initialize(previewSession);return()=>{active=false;initializedUser.current=null;scopeVersion.current+=1;historyExportRequest.current?.abort();scheduleRequest.current?.abort();googleConnectionRequest.current?.abort();};}
     if(!supabase)return;
     const stop = observePersistedSession(supabase.auth, (nextSession) => { void initialize(nextSession); }, () => {
       if (active) { setRestoringSession(false); setAuthError("저장된 로그인 정보를 확인하지 못했습니다. 연결을 확인한 뒤 다시 로그인하세요."); }
     });
-    return()=>{active=false;initializedUser.current=null;scopeVersion.current+=1;historyExportRequest.current?.abort();stop();};
+    return()=>{active=false;initializedUser.current=null;scopeVersion.current+=1;historyExportRequest.current?.abort();scheduleRequest.current?.abort();googleConnectionRequest.current?.abort();stop();};
     // Account identity owns draft initialization; token refresh does not reset work.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[supabase,preview]);
   useEffect(()=>{
-    if(!session?.access_token||!currentRole||loadedTabs.current.has(activeTab))return;
+    if(!session?.access_token || !currentRole || currentRole==="viewer")return;
+    if(activeTab === "schedule") { if(!googleReturn.current&&!googleOperation.current){void loadGoogleConnection();void loadSchedules();} return; }
+    if(loadedTabs.current.has(activeTab))return;
     if(activeTab==="history")void loadHistoryOverview();
     if(activeTab==="documents")void loadDocumentLibrary();
     if(activeTab === "mail" || activeTab === "batch") {
@@ -902,7 +1037,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[activeTab,session?.user.id,currentRole]);
   useEffect(()=>{
-    if(activeTab!=="mail"||!generatedDocument?.pdf||generatedPdfToken||busyLabel)return;
+    if(!currentRole || currentRole==="viewer" || activeTab!=="mail"||!generatedDocument?.pdf||generatedPdfToken||busyLabel)return;
     const key=generatedDocument.id+":"+selectedSendMode;
     if(attachmentAttempts.current.has(key))return;
     attachmentAttempts.current.add(key);
@@ -912,7 +1047,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     });
     // One automatic attempt per document/mode. Recovery is an explicit action.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[activeTab,generatedDocument?.id,generatedDocument?.pdf,generatedPdfToken,selectedSendMode,busyLabel]);
+  },[activeTab,currentRole,generatedDocument?.id,generatedDocument?.pdf,generatedPdfToken,selectedSendMode,busyLabel]);
 
   async function searchOrganizations(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
@@ -932,6 +1067,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             organizations: Organization[];
             matchedOrganization: Organization | null;
             matchMode: "serial" | "company";
+            matchIssue?: string | null;
             serial: string | null;
           }>(
             `/api/zendesk/organizations?query=${encodeURIComponent(searchText)}&serial=${encodeURIComponent(serial)}&autoMatch=true`,
@@ -944,6 +1080,10 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
         "matchedOrganization" in response && isOrganization(response.matchedOrganization)
           ? response.matchedOrganization
           : null;
+      if ("matchIssue" in response && typeof response.matchIssue === "string" && response.matchIssue) {
+        setOrgMatchStatus(serialIssueMessage(response.matchIssue));
+        return;
+      }
       if (matchedOrganization) {
         setOrgMatchStatus(`Serial 검색 성공: ${serial}`);
         await selectOrganization(matchedOrganization);
@@ -961,7 +1101,39 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     });
   }
 
-  async function selectOrganization(org: Organization, context = {serial: latestCheckResult?.serial || generatedDocument?.serial || "", companyName: latestCheckResult?.companyName || generatedDocument?.companyName || org.name || ""}) {
+  async function selectOrganization(org: Organization, fromCheck?: { serial: string; companyName: string }) {
+    const previousSerial = latestCheckResult?.serial || generatedDocument?.serial || "";
+    const orgSerial = getOrgSerial(org);
+    const changingOrg = selectedOrg && String(org.id) !== String(selectedOrg.id);
+    const mismatchedSerial = previousSerial && orgSerial &&
+      normalizeSerialForCompare(previousSerial) !== normalizeSerialForCompare(orgSerial);
+    // A fresh lookup already reset its drafts. Only an explicit change in the mail picker
+    // should detach the previous customer's documents and restore an in-memory draft.
+    const switchCustomer = !fromCheck && (changingOrg || mismatchedSerial);
+    if (switchCustomer) {
+      if (selectedOrg && !sendRecipientsLocked) {
+        mailDrafts.current.set(String(selectedOrg.id), {
+          subject, body, requesterEmail, cc: ccOverride, subjectDirty, bodyDirty,
+        });
+      }
+      targetVersion.current += 1;
+      setLatestCheckResult(null);
+      setDocumentOpinion("");
+      setGeneratedDocument(null);
+      setGeneratedAttachmentTokens([]);
+      setAttachments([]);
+      setAttachmentError(null);
+      attachmentAttempts.current.clear();
+      setIdempotencyKey(crypto.randomUUID());
+      setSendRecipientSnapshot(null);
+      setSubjectDirty(false); setBodyDirty(false);
+      setSubject(buildMailSubject(org.name || ""));
+      setBody(renderMailBodyTemplate(userPreferences.mailBodyTemplate, "담당자"));
+    }
+    const context = fromCheck ?? {
+      serial: switchCustomer ? orgSerial : previousSerial,
+      companyName: switchCustomer ? org.name || "" : latestCheckResult?.companyName || generatedDocument?.companyName || org.name || "",
+    };
     const target = targetVersion.current; const request = ++recipientVersion.current;
     const serial = normalizeSerialForCompare(context.serial) || null;
     setMatchedSerial(null);setIsConfirmOpen(false);setRequesterEmail("");setRequesterName("");setCcOverride(null);
@@ -975,12 +1147,28 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       if(target!==targetVersion.current || request!==recipientVersion.current) return;
       setUsers(response.users);
       const firstUser = response.users.find((user) => user.email) ?? null;
-      applyRequester(firstUser, org, context.companyName);
-      setMatchedSerial(serial);
+      if (switchCustomer) {
+        const cached = mailDrafts.current.get(String(org.id));
+        const restoredUser = cached?.requesterEmail
+          ? response.users.find(user => user.email === cached.requesterEmail) : null;
+        const nextUser = restoredUser || firstUser;
+        setRequesterEmail(nextUser?.email ?? "");
+        setRequesterName(nextUser?.name ?? "");
+        if (restoredUser && cached) setCcOverride(cached.cc);
+        setSubject(cached?.subject ?? buildMailSubject(org.name || ""));
+        setBody(restoredUser && cached ? cached.body : renderMailBodyTemplate(userPreferences.mailBodyTemplate, nextUser?.name || "담당자"));
+        setSubjectDirty(cached?.subjectDirty ?? false);
+        setBodyDirty(Boolean(restoredUser && cached?.bodyDirty));
+        setMatchedSerial(serial);
+      } else {
+        applyRequester(firstUser, org, context.companyName);
+        setMatchedSerial(serial);
+      }
     });
   }
 
   async function applyCheckResult(result: CheckResult) {
+    mailDrafts.current.clear();
     const target = ++targetVersion.current; recipientVersion.current += 1;
     {
       setSelectedOrg(null);setUsers([]);setOrganizations([]);setRequesterEmail("");setRequesterName("");setCcOverride(null);setSendRecipientSnapshot(null);setMatchedSerial(null);
@@ -994,6 +1182,8 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       setError(null);
     }
 
+    if (result.serial !== latestCheckResult?.serial) setDocumentOpinion("");
+    setReviewPdf(null);
     setLatestCheckResult(result);setMatchedSerial(null);
     loadedTabs.current.delete("history");
     setDocumentIptablesOk(
@@ -1030,12 +1220,17 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
         organizations: Organization[];
         matchedOrganization: Organization | null;
         matchMode: "serial" | "company";
+        matchIssue?: string | null;
         serial: string | null;
       }>(
         `/api/zendesk/organizations?query=${encodeURIComponent(companyName || serial)}&serial=${encodeURIComponent(serial)}&autoMatch=true`,
       );
       if(target!==targetVersion.current)return;
       setOrganizations(response.organizations);
+      if (response.matchIssue) {
+        setOrgMatchStatus(serialIssueMessage(response.matchIssue));
+        return;
+      }
       if (response.matchedOrganization) {
         setOrgMatchStatus(
           response.matchMode === "serial"
@@ -1199,7 +1394,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
 
   async function generateDocuments(includePdf = true) {
     const target = targetVersion.current;
-    if (!latestCheckResult) {
+    if (!latestCheckResult || documentLocked) {
       setError("먼저 점검 데이터를 불러오세요.");
       return;
     }
@@ -1366,6 +1561,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       setError("유효기간 내 PDF 문서만 메일 첨부로 사용할 수 있습니다.");
       return;
     }
+    mailDrafts.current.clear();
     await runBusy("문서함 PDF 첨부 중", async () => {
       const target = ++targetVersion.current; recipientVersion.current += 1;
       setAttachments([]);setGeneratedDocument(null);setSubjectDirty(false);setBodyDirty(false);
@@ -2022,9 +2218,35 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     }
   }
 
+  const overrides = ([
+    ["iptables", "방화벽 정책", documentIptablesOk],
+    ["agent", "에이전트 연결", documentAgentOk],
+  ] as const).flatMap(([key, label, value]) =>
+    value === null ? [] : [label + " · 수집 " + collectedServiceText(latestCheckResult, key, latestCheckResult?.flags[key]) + " → 문서 " + (value ? "정상" : "이상")]
+  );
+
+  // Keep the operational panels unmounted until the server grants access.
+  if (!restoringSession && session && (!currentRole || currentRole === "viewer")) {
+    return <main className="ops-console min-h-screen bg-background text-foreground">
+      {currentRole === "viewer" ?
+        <ViewerWorkspace key={session.user.id} email={session.user.email || "사용자"} preferences={userPreferences}
+          onSignOut={() => void signOut()}
+          readMappings={async () => readCustomerMappingsSnapshot(await apiFetch<unknown>("/api/user/customer-mappings")).mappings} />
+        : <div className="login-workspace"><p className="login-brand">Check Server</p>
+          <div className="mx-auto mt-16 max-w-sm space-y-4 px-5 py-10 text-center">
+            {error ? <><p role="alert" className="text-sm text-destructive">{error}</p>
+              <Button variant="outline" onClick={()=>window.location.reload()}>다시 확인</Button>
+              <Button variant="ghost" onClick={()=>void signOut()}>로그아웃</Button></>
+              : <p role="status" className="text-sm text-muted-foreground">계정 권한 확인 중…</p>}
+          </div></div>}
+    </main>;
+  }
+
   return (
     <main className="ops-console min-h-screen bg-background text-foreground">
-      {restoringSession ? <div className="login-workspace"><p className="login-brand">Check Server</p><div role="status" aria-live="polite" className="mx-auto mt-16 flex w-full max-w-sm items-center justify-center gap-3 rounded-lg border bg-card px-6 py-10 text-sm text-muted-foreground"><RefreshCw className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />저장된 로그인 확인 중…</div></div> : !session ? <div className="login-workspace"><p className="login-brand">Check Server</p>          <Card className="mx-auto mt-16 w-full max-w-sm">
+      {restoringSession ? <div className="login-workspace"><p className="login-brand">Check Server</p><div role="status" aria-live="polite" className="mx-auto mt-16 flex w-full max-w-sm items-center justify-center gap-3 rounded-lg border bg-card px-6 py-10 text-sm text-muted-foreground"><RefreshCw className="size-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />저장된 로그인 확인 중…</div></div> : !session ? <div className="login-workspace login-grid">
+          <div className="login-visual"><p className="workspace-brand"><Server aria-hidden/>Check Server</p></div>
+          <Card className="login-form">
             <CardHeader className="text-center">
               <CardTitle className="text-lg">점검 시스템 로그인</CardTitle>
             </CardHeader>
@@ -2055,10 +2277,10 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                     <AlertDescription>{authError}</AlertDescription>
                   </UIAlert>
                 ) : null}
-                <p className="text-xs leading-relaxed text-muted-foreground">로그인은 이 브라우저의 현재 사이트 주소에서 유지됩니다. 공용 기기에서는 사용 후 로그아웃하세요.</p>
                 <Button type="submit" className="w-full" disabled={authPending}>
-                  {authPending ? "처리 중…" : "로그인"}
+                  {authPending ? "처리 중…" : "로그인"}<ArrowRight aria-hidden/>
                 </Button>
+                <p className="text-xs leading-relaxed text-muted-foreground">로그인은 이 브라우저의 현재 사이트 주소에서 유지됩니다. 공용 기기에서는 사용 후 로그아웃하세요.</p>
               </form>
             </CardContent>
           </Card></div> : (
@@ -2070,16 +2292,21 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             {attachmentError && activeTab === "mail" ? <div role="alert" className="my-3 rounded-lg border border-destructive/30 p-3 text-sm"><p>{attachmentError}</p><Button variant="outline" className="mt-2" onClick={() => {if(generatedDocument) void runBusy("첨부 재시도",async()=>{await attachGeneratedToZendesk(generatedDocument,["pdf"]);setAttachmentError(null);});}}><RefreshCw />첨부 준비 다시 시도</Button></div> : null}
             <WorkspacePanel activeValue={activeTab} value="check" keepMounted>
               <div className="check-workspace">
-                <CheckFlowPanel key={session.user.id} userId={session.user.id} showResult={false} currentResult={latestCheckResult} preview={preview} apiClient={preview ? previewApi : undefined} accessToken={session.access_token} onResult={result=>void applyCheckResult(result)} />
+                <CheckFlowPanel key={session.user.id} userId={session.user.id} showResult={false} onDocumentLock={setDocumentLocked} currentResult={latestCheckResult} preview={preview} apiClient={preview ? previewApi : undefined} accessToken={session.access_token} onResult={result=>void applyCheckResult(result)} />
                 <div className="check-columns">
-                  <section className="check-results">
+                  <section className="check-results" ref={checkResults} tabIndex={-1}>
                     {latestCheckResult ? <ResultSummary result={latestCheckResult} documentFlags={{...(documentIptablesOk === null ? {} : {iptables:documentIptablesOk}),...(documentAgentOk === null ? {} : {agent:documentAgentOk})}} /> : <div className="workspace-empty"><Search aria-hidden/><h2>점검할 시리얼을 조회하세요</h2><p>수집 결과와 확인이 필요한 항목을 이곳에서 검토할 수 있습니다.</p></div>}
                   </section>
-                  <aside className="report-config">{latestCheckResult ? <>
-                  <Panel title="확인서 설정">
-                    <p className="mb-4 text-xs text-muted-foreground">문서에 적용할 값을 검토하세요. 수집 원본은 유지됩니다.</p>
-                    <p className="mb-3 border-b pb-3 text-xs text-muted-foreground">{latestCheckResult?.companyName} · <span className="font-mono">{latestCheckResult?.serial}</span></p>
-                    <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-1">
+                  <aside className="report-config" id="report-options" ref={reportConfig} tabIndex={-1} aria-label="확인서 설정">{latestCheckResult ? <>
+                  <Panel title="확인서 설정" action={<Button variant="ghost" size="sm"
+                    disabled={!overrides.length} onClick={()=>{setDocumentIptablesOk(null);setDocumentAgentOk(null);}}>
+                    <RotateCcw aria-hidden/>수집값 사용
+                  </Button>}>
+                    <div className="config-target">{latestCheckResult.companyName} · {latestCheckResult.serial}</div>
+                    {overrides.length>0 && <div role="status" className="document-override">
+                      {overrides.map(text=><p key={text}>{text}</p>)}
+                    </div>}
+                    <div className="report-fields">
                       <Field label="점검자">
                         {engineerSignatures.length === 0 ? (
                           <p className="rounded-md border border-amber-200 bg-amber-50 p-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
@@ -2098,7 +2325,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                               }
                             }}
                           >
-                            <SelectTrigger className="w-full">
+                            <SelectTrigger aria-label="점검자" className="w-full">
                               <SelectValue placeholder="점검자 선택" />
                             </SelectTrigger>
                             <SelectContent>
@@ -2111,10 +2338,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                           </Select>
                         )}
                       </Field>
-                      <Field label="제품명">
-                        <Input readOnly value={latestCheckResult?.softwareName || "오피스키퍼"} />
-                      </Field>
-                      <Field label="점검서 서버 모델">
+                      <Field label="서버 모델">
                         <Select
                           value={documentServerModel || inferredServerModel}
                           onValueChange={(value) => {
@@ -2124,7 +2348,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                           }}
                           disabled={!latestCheckResult}
                         >
-                          <SelectTrigger className="w-full">
+                          <SelectTrigger aria-label="서버 모델" className="w-full">
                             <SelectValue placeholder="서버 모델 선택" />
                           </SelectTrigger>
                           <SelectContent>
@@ -2139,14 +2363,17 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                           수집 모델: {rawServerModel || "-"}
                         </p>
                       </Field>
+                      <Field label="제품명">
+                        <Input aria-label="제품명" readOnly value={latestCheckResult?.softwareName || "오피스키퍼"} />
+                      </Field>
                       <Field label="점검서 Iptables 상태">
                         <Select
                           value={documentIptablesOk === null ? "auto" : documentIptablesOk ? "Y" : "N"}
                           onValueChange={(value) => setDocumentIptablesOk(value === "auto" ? null : value === "Y")}
                           disabled={!latestCheckResult}
                         >
-                          <SelectTrigger className="w-full">
-                            <SelectValue placeholder="Iptables 상태 선택" />
+                          <SelectTrigger aria-label="점검서 Iptables 상태" className="w-full">
+                            <SelectValue>{documentIptablesOk === null ? "수집값 사용 · " + collectedServiceText(latestCheckResult,"iptables",latestCheckResult.flags.iptables) : documentIptablesOk ? "정상" : "이상"}</SelectValue>
                           </SelectTrigger>
                           <SelectContent>
                             <SelectItem value="auto">수집값 사용 · {collectedServiceText(latestCheckResult, "iptables", latestCheckResult?.flags.iptables)}</SelectItem>
@@ -2154,9 +2381,6 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                             <SelectItem value="N">N - 이상</SelectItem>
                           </SelectContent>
                         </Select>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          수집: {collectedServiceText(latestCheckResult, "iptables", latestCheckResult?.flags.iptables)} → 문서: {documentIptablesOk === null ? collectedServiceText(latestCheckResult, "iptables", latestCheckResult?.flags.iptables) : `${documentIptablesOk ? "정상" : "이상"} (직접 선택)`}
-                        </p>
                       </Field>
                       <Field label="점검서 에이전트 연결 상태">
                         <Select
@@ -2164,8 +2388,8 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                           onValueChange={(value) => setDocumentAgentOk(value === "auto" ? null : value === "Y")}
                           disabled={!latestCheckResult}
                         >
-                          <SelectTrigger className="w-full">
-                            <SelectValue placeholder="에이전트 연결 상태 선택" />
+                          <SelectTrigger aria-label="점검서 에이전트 연결 상태" className="w-full">
+                            <SelectValue>{documentAgentOk === null ? "수집값 사용 · " + collectedServiceText(latestCheckResult,"agent",latestCheckResult.flags.agent) : documentAgentOk ? "정상" : "이상"}</SelectValue>
                           </SelectTrigger>
                           <SelectContent>
                             <SelectItem value="auto">수집값 사용 · {collectedServiceText(latestCheckResult, "agent", latestCheckResult?.flags.agent)}</SelectItem>
@@ -2173,9 +2397,6 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                             <SelectItem value="N">N - 이상</SelectItem>
                           </SelectContent>
                         </Select>
-                        <p className="mt-1 text-xs text-muted-foreground">
-                          수집: {collectedServiceText(latestCheckResult, "agent", latestCheckResult?.flags.agent)} → 문서: {documentAgentOk === null ? collectedServiceText(latestCheckResult, "agent", latestCheckResult?.flags.agent) : `${documentAgentOk ? "정상" : "이상"} (직접 선택)`}
-                        </p>
                       </Field>
                     </div>
                     <div className="mt-4">
@@ -2187,23 +2408,19 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                     <div className="mt-4">
                       <Field label="점검 의견">
                         <Textarea
-                          className="min-h-[120px] resize-y leading-6"
+                          aria-label="점검 의견" placeholder="점검 의견 입력" className="report-opinion resize-y"
                           value={documentOpinion}
                           onChange={(event) => setDocumentOpinion(event.target.value)}
                         />
                       </Field>
                     </div>
-                    <div className="mt-4 flex flex-wrap gap-2">
-                      <Button variant="outline" size="sm" disabled={!latestCheckResult} onClick={()=>{setDocumentIptablesOk(null);setDocumentAgentOk(null);}}>수집값 사용</Button>
-                      <Button
-                        disabled={!latestCheckResult || Boolean(busyLabel)}
-                        onClick={() => void generateDocuments()}
-                        type="button"
-                      >
-                        DOCX/PDF 생성
+                    <div className="report-actions">
+                      <Button disabled={documentLocked || Boolean(busyLabel)} onClick={() => setReviewPdf(true)} type="button">
+                        <FileCheck2 aria-hidden/>DOCX/PDF 생성
                       </Button>
-                      <Button variant="outline" disabled={!latestCheckResult || Boolean(busyLabel)} onClick={() => void generateDocuments(false)} type="button">DOCX만 생성</Button>
+                      <Button variant="outline" disabled={documentLocked || Boolean(busyLabel)} onClick={() => setReviewPdf(false)} type="button">DOCX만 생성</Button>
                     </div>
+                    <Button className="mobile-back" variant="ghost" type="button" onClick={()=>checkResults.current?.focus()}>점검 결과로 돌아가기</Button>
                   </Panel>
                   <Panel title="생성 문서">
                     {!generatedDocument ? (
@@ -2251,6 +2468,13 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                   </Panel>
                   </> : <Panel title="확인서 설정"><p className="text-sm text-muted-foreground">점검 결과를 불러오면 문서에 반영할 값과 생성 옵션이 표시됩니다.</p></Panel>}</aside>
                 </div>
+                {latestCheckResult && <div className="mobile-report-link">
+                  <div><strong>{latestCheckResult.companyName}</strong><small>{latestCheckResult.serial}</small></div>
+                  <Button type="button" aria-controls="report-options" onClick={()=>{
+                    reportConfig.current?.focus({preventScroll:true});
+                    reportConfig.current?.scrollIntoView({block:"start"});
+                  }}><FileText aria-hidden/>확인서 설정</Button>
+                </div>}
               </div>
             </WorkspacePanel>
             <WorkspacePanel activeValue={activeTab} value="batch" keepMounted>
@@ -2286,7 +2510,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                 onSelectFailed={selectFailedBatchItems}
                 onDeleteItem={(id) => removeBatchItems([id])}
                 onDeleteSelected={() => removeBatchItems(selectedBatchItems.map((item) => item.id))}
-                onGenerateDocuments={() => void generateBatchDocuments()}
+                onGenerateDocuments={() => setReviewBatch(true)}
                 documentOpinion={batchDocumentOpinion}
                 onDocumentOpinionChange={setBatchDocumentOpinion}
                 onSendModeChange={handleBatchSendModeSelect}
@@ -2302,15 +2526,19 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
               />
             </WorkspacePanel>
             <WorkspacePanel activeValue={activeTab} value="mail" keepMounted>
-              <div className="mail-context-strip">
-                <div><span className="context-label">받는 고객</span><strong>{selectedOrg?.name||"고객을 선택하세요"}</strong><span className="text-xs text-muted-foreground">{latestCheckResult?.serial||generatedDocument?.serial||""}</span></div>
-                <div><span className="context-label">받는 사람</span><span>{requesterEmail||"수신자 미선택"}</span></div>
-                <Badge variant="outline">{selectedSendMode==="dry-run"?"테스트 전송":"실제 전송"}</Badge>
-                <Button variant="outline" disabled={Boolean(busyLabel) || sendRecipientsLocked} onClick={()=>setRecipientOpen(true)}><SlidersHorizontal aria-hidden/>고객·수신자 변경</Button>
-              </div>
               <form className="mail-compose" onSubmit={openConfirm}>
               <div className="mail-compose-grid">
                 <section className="mail-editor space-y-5">
+              <div className="mail-context-strip"><span className="client-glyph"><Building2 aria-hidden size={21}/></span>
+                <div><span className="context-label">받는 고객</span><strong>{selectedOrg?.name||"고객을 선택하세요"}</strong><span className="text-xs text-muted-foreground">{mailSerial}</span></div>
+                <div><span className="context-label">받는 사람</span>{requesterName&&<strong><UserRound size={15} aria-hidden/>{requesterName}</strong>}<span>{requesterEmail||"수신자 미선택"}</span></div>
+                <Badge variant="outline">{selectedSendMode==="dry-run"?"테스트 전송":"실제 전송"}</Badge>
+                <Button type="button" variant="outline" disabled={Boolean(busyLabel) || sendRecipientsLocked} onClick={()=>setRecipientOpen(true)}><SlidersHorizontal aria-hidden/>고객·수신자 변경</Button>
+              </div>
+
+                  {mailSerial && !selectedOrg && !busyLabel && <p role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">{orgMatchStatus} ‘고객·수신자 변경’에서 확인하세요.</p>}
+                  {selectedOrg && latestCheckResult && normalizeSearchText(selectedOrg.name ?? "") !== normalizeSearchText(latestCheckResult.companyName) &&
+                    <p role="status" className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 text-sm">CRM 고객명({latestCheckResult.companyName})과 Zendesk 조직명({selectedOrg.name})이 다릅니다. 시리얼과 받는 사람을 확인하세요.</p>}
                   <Field label="참조(CC)">
                     <Textarea aria-label="참조(CC)" value={ccInput} disabled={Boolean(busyLabel) || sendRecipientsLocked || mappingSyncBusy || !mappingRevision.current}
                       aria-invalid={Boolean(ccValidation.error)} placeholder="이메일 주소를 쉼표, 세미콜론 또는 줄바꿈으로 구분"
@@ -2321,19 +2549,19 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                     {!sendRecipientsLocked && ccOverride !== null && <Button type="button" size="sm" variant="ghost" disabled={Boolean(busyLabel) || mappingSyncBusy} onClick={() => { recipientVersion.current += 1; setIsConfirmOpen(false); setCcOverride(null); }}>저장 매핑의 CC 다시 적용</Button>}
                   </Field>
                   <Field label="제목">
-                    <Input
+                    <Textarea rows={1} className="mail-subject" onKeyDown={event=>{ if(event.key==="Enter" && !event.nativeEvent.isComposing) event.preventDefault(); }}
                       aria-label="제목"
                       value={subject}
                       onChange={(event) => {
                         setSubjectDirty(true);
-                        setSubject(event.target.value);
+                        setSubject(event.target.value.replace(/[\r\n]+/g," "));
                       }}
                     />
                   </Field>
                   <Field label="본문">
                     <Textarea
                       aria-label="본문"
-                      className="min-h-[320px] resize-y leading-6"
+                      className="mail-body resize-y leading-6"
                       value={body}
                       onChange={(event) => {
                         setBodyDirty(true);
@@ -2402,7 +2630,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                   <Panel title="발송 요약">
                     <Field label="발송 모드">
                       <select
-                        className="flex h-8 w-full items-center rounded-lg border border-input bg-transparent px-2.5 text-sm outline-none transition-colors focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-input/30"
+                        aria-label="발송 모드" className="flex h-8 w-full items-center rounded-lg border border-input bg-transparent px-2.5 text-sm"
                         value={selectedSendMode}
                         onChange={(event) => handleSendModeSelect(event.target.value)}
                       >
@@ -2469,6 +2697,9 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                   </Button>
                 </form>
                 <p className="mt-2 text-xs font-medium text-muted-foreground">{orgMatchStatus}</p>
+                {(attachments.length > 0 || generatedDocument || latestCheckResult) && <p className="mt-2 text-xs text-muted-foreground">
+                  다른 고객을 선택하면 이전 고객의 점검 결과와 메일 첨부가 현재 작업에서 분리됩니다.
+                </p>}
                 <div className="mt-3 max-h-[280px] space-y-2 overflow-y-auto pr-1">
                   {organizations.map((org) => (
                     <button
@@ -2478,14 +2709,14 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                           : "border-border bg-card hover:border-foreground/30"
                       }`}
                       key={String(org.id)}
-                      disabled={Boolean(busyLabel) || sendRecipientsLocked}
+                      disabled={Boolean(busyLabel) || sendRecipientsLocked || Boolean(org.serial_conflict)}
                       onClick={() => void selectOrganization(org)}
                       type="button"
                     >
                       <span className="block text-sm font-medium">{org.name ?? "(이름 없음)"}</span>
                       <span className="mt-1 block text-xs text-muted-foreground">
                         ID {String(org.id)}
-                        {getOrgSerial(org) ? ` · Serial ${getOrgSerial(org)}` : ""}
+                        {org.serial_conflict ? " · 시리얼 확인 필요" : getOrgSerial(org) ? ` · Serial ${getOrgSerial(org)}` : ""}
                       </span>
                     </button>
                   ))}
@@ -2540,8 +2771,22 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                 onTypeChange={setHistoryType}
                 onStatusChange={setHistoryStatus}
                 onQueryChange={setHistoryQuery}
-                onSearch={() => void loadHistoryOverview()}
+                onSearch={serial => void loadHistoryOverview(session?.access_token, null, 0, {
+                  range:historyRange, type:historyType, status:historyStatus, query:serial ?? historyQuery,
+                  from:historyFrom, to:historyTo, pageSize:historyPageSize,
+                })}
               />
+            </WorkspacePanel>
+            <WorkspacePanel activeValue={activeTab} value="schedule">
+              <details className="schedule-connection" open={googleConnection?.status !== "connected" || Boolean(googleConnectionError || googleConnectionNotice)}>
+                <summary>Google 시트 연결 <span>{googleConnection?.status === "connected" ? "연결됨 · 읽기 전용" : "연결 상태 확인"}</span></summary>
+                <GoogleSheetConnection connection={googleConnection} role={currentRole} loading={googleConnectionLoading}
+                busy={googleConnectionBusy} error={googleConnectionError} notice={googleConnectionNotice}
+                onRefresh={()=>{void loadGoogleConnection();void loadSchedules();}} onConnect={()=>void connectGoogle()} onDisconnect={()=>void disconnectGoogle()} />
+              </details>
+              <SchedulePanel overview={scheduleOverview} filters={scheduleFilters} onFiltersChange={setScheduleFilters}
+                onSearch={searchSchedules} onRefresh={() => void loadSchedules(scheduleOverview?.filters ?? scheduleFilters)}
+                onPageChange={changeSchedulePage} loading={scheduleLoading} error={scheduleError} role={currentRole} />
             </WorkspacePanel>
             <WorkspacePanel activeValue={activeTab} value="documents">
               <DocumentLibraryPanel
@@ -2549,6 +2794,9 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                 documents={documentLibrary}
                 summary={documentLibrarySummary}
                 query={documentQuery}
+                filtersChanged={documentQuery.trim() !== appliedDocuments.current.query.trim() ||
+                  documentAttachedFilter !== appliedDocuments.current.attached || documentStatusFilter !== appliedDocuments.current.status ||
+                  documentExpiryFilter !== appliedDocuments.current.expiry || documentCreatedRange !== appliedDocuments.current.range}
                 attachedFilter={documentAttachedFilter}
                 statusFilter={documentStatusFilter}
                 expiryFilter={documentExpiryFilter} createdRange={documentCreatedRange} asOf={documentAsOf}
@@ -2565,7 +2813,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                 onResolvePdfPreview={resolvePdfPreview}
                 onDownload={(url, fileName) => void downloadGeneratedDocument(url, fileName)}
                 onPreviewPdf={(url) => void previewGeneratedPdf(url)}
-                onUseForMail={(doc) => void attachDocumentFromLibrary(doc)}
+                onUseForMail={setReviewLibraryItem}
                 onRetryPdf={async (doc) => {
                   const updated = await retryPdfDocument(doc.id);
                   return { ...doc, ...updated, pdfErrorSummary: null };
@@ -2593,8 +2841,66 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
         </WorkspaceShell>
       )}
 
+      <Dialog open={reviewPdf !== null && Boolean(latestCheckResult)} onOpenChange={open=>{if(!open)setReviewPdf(null);}}>
+        <DialogContent className="max-h-[90dvh] overflow-auto sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>확인서 생성 내용</DialogTitle>
+            <DialogDescription>{latestCheckResult?.companyName} · {latestCheckResult?.serial}</DialogDescription>
+          </DialogHeader>
+          <ConfirmItem label="점검자" value={engineerName || "점검자"}/>
+          <ConfirmItem label="제품명" value={latestCheckResult?.softwareName || "오피스키퍼"}/>
+          <ConfirmItem label="서버 모델" value={documentServerModel || inferredServerModel || "-"}/>
+          <ConfirmItem label="문서 형식" value={reviewPdf?"DOCX · PDF":"DOCX"}/>
+          {overrides.length>0 && <div className="document-override">{overrides.map(text=><p key={text}>{text}</p>)}</div>}
+          {documentOpinion && <p className="whitespace-pre-wrap break-words">{documentOpinion}</p>}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={()=>setReviewPdf(null)}>돌아가기</Button>
+            <Button type="button" disabled={Boolean(busyLabel)||documentLocked||reviewPdf===null} onClick={()=>{
+              if (reviewPdf===null || documentLocked || busyLabel) return;
+              setReviewPdf(null);
+              void generateDocuments(reviewPdf);
+            }}>{reviewPdf?"생성 후 PDF 메일에 첨부":"DOCX 생성"}</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(reviewLibraryItem)} onOpenChange={open=>{if(!open)setReviewLibraryItem(null);}}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>메일에 첨부</DialogTitle>
+            <DialogDescription>선택한 고객의 문서로 전환합니다. 현재 메일의 본문과 첨부를 교체하고 수신자를 다시 선택합니다.</DialogDescription>
+          </DialogHeader>
+          <ConfirmItem label="고객사" value={reviewLibraryItem?.companyName ?? "-"}/>
+          <ConfirmItem label="시리얼" value={reviewLibraryItem?.serial ?? "-"}/>
+          <ConfirmItem label="파일" value={reviewLibraryItem?.pdf?.fileName ?? "-"}/>
+          <DialogFooter>
+            <Button variant="outline" onClick={()=>setReviewLibraryItem(null)}>취소</Button>
+            <Button disabled={Boolean(busyLabel)||!reviewLibraryItem} onClick={()=>{
+              if(!reviewLibraryItem || busyLabel)return;
+              setReviewLibraryItem(null);
+              void attachDocumentFromLibrary(reviewLibraryItem);
+            }}>메일 작성으로 이동</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={reviewBatch} onOpenChange={setReviewBatch}>
+        <DialogContent className="max-h-[90dvh] overflow-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>문서 생성 대상 {batchReadyForDocuments.length}건</DialogTitle>
+            <DialogDescription>필터로 가려진 선택 항목도 포함됩니다. 기존 DOCX가 있으면 PDF만 다시 변환합니다.</DialogDescription>
+          </DialogHeader>
+          <ul className="max-h-[42dvh] divide-y overflow-y-auto">{batchReadyForDocuments.map(item=>
+            <li key={item.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+              <span>{item.result?.companyName} · {item.serial}</span><Badge variant="outline">{item.document?"PDF 재시도":"신규 생성"}</Badge>
+            </li>
+          )}</ul>
+          <DialogFooter>
+            <Button variant="outline" onClick={()=>setReviewBatch(false)}>취소</Button>
+            <Button disabled={Boolean(busyLabel)||!batchReadyForDocuments.length} onClick={()=>{setReviewBatch(false);void generateBatchDocuments();}}>문서 생성 진행</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
       <Dialog open={isConfirmOpen} onOpenChange={setIsConfirmOpen}>
-        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+        <DialogContent className="record-drawer mail-review flex flex-col overflow-y-auto p-6">
           <DialogHeader>
             <p className="text-sm font-medium text-primary">최종 확인</p>
             <DialogTitle className="text-xl">Zendesk 티켓 생성 전 내용을 확인하세요</DialogTitle>
@@ -2602,6 +2908,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
           </DialogHeader>
           <div className="grid gap-3 py-2 text-sm sm:grid-cols-2">
             <ConfirmItem label="조직" value={selectedOrg?.name ?? "-"} />
+            {mailSerial && <ConfirmItem label="시리얼" value={mailSerial} />}
             <ConfirmItem label="요청자" value={requesterEmail} />
             <ConfirmItem label="참조(CC)" value={ccValidation.emails.length ? ccValidation.emails.join(", ") : "참조 없음"} wide />
             <p className="sm:col-span-2 text-xs text-muted-foreground">CC는 공개 댓글의 참조 수신자로 요청됩니다. 요청자와 CC가 서로의 주소와 티켓 답변을 볼 수 있습니다. 테스트에서는 실제 알림을 발송하지 않습니다.</p>
@@ -3277,7 +3584,14 @@ function replaceMailBodyRequester(body: string, previousRequesterName: string, n
   return updated;
 }
 
+function serialIssueMessage(issue: string) {
+  if (issue === "duplicate") return "동일한 시리얼의 조직이 여러 곳이어서 자동 선택하지 않았습니다.";
+  if (issue === "conflict") return "조직의 시리얼 필드가 서로 다르거나 올바르지 않습니다.";
+  return "검색 결과를 모두 확인하지 못해 자동 선택하지 않았습니다.";
+}
+
 function getOrgSerial(org: Organization) {
+  if (org.serial_conflict) return "";
   if (org.matched_serial) {
     return String(org.matched_serial);
   }
@@ -3302,20 +3616,21 @@ function formatUserOption(user: ZendeskUser) {
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
-    <div className="space-y-1.5">
+    <div className="workspace-field space-y-1.5">
       <Label className="text-sm font-medium">{label}</Label>
       {children}
     </div>
   );
 }
 
-function Panel({ title, children }: { title: string; children: ReactNode }) {
+function Panel({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <Card>
       <CardHeader className="pb-1">
         <CardTitle className="text-[13px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-          {title}
+          {title==="확인서 설정" && <FileCheck2 size={18} aria-hidden/>}{title}
         </CardTitle>
+        {action}
       </CardHeader>
       <CardContent>{children}</CardContent>
     </Card>
@@ -3324,7 +3639,7 @@ function Panel({ title, children }: { title: string; children: ReactNode }) {
 
 function InfoRow({ label, value }: { label: string; value: string }) {
   return (
-    <div className="mb-2 rounded-md border bg-muted/40 px-3 py-2 last:mb-0">
+    <div className="info-row mb-2 rounded-md border bg-muted/40 px-3 py-2 last:mb-0">
       <p className="text-xs font-medium text-muted-foreground">{label}</p>
       <p className="mt-1 text-sm font-medium break-words">{value}</p>
     </div>
@@ -3497,6 +3812,7 @@ function BatchWorkflowPanel({
   };
 
   const [mappingOpen,setMappingOpen]=useState(false);
+  const [manageSelection,setManageSelection]=useState(false);
   const [rowQuery,setRowQuery]=useState("");
   const [rowFilter,setRowFilter]=useState("all");
   const [selectedOnly,setSelectedOnly]=useState(false);
@@ -3529,7 +3845,16 @@ function BatchWorkflowPanel({
     <section className="batch-workspace">
       {!mappingOpen && (mappingSyncError || pendingLearnedMappingCount > 0) && mappingFeedback}
       <ol className="batch-steps" aria-label="일괄 작업 단계">
-        {[["조회",`${checkedCount}/${items.length}`],["검토·매핑",`${items.filter(item=>item.mapping).length}건`],["문서",`${items.filter(item=>item.document?.pdf).length}건`],["발송",`${items.filter(item=>item.status==="sent").length}건`]].map(([label,count],index)=><li key={label}><span>{index+1}</span><strong>{label}</strong><small>{count}</small>{index<3&&<ChevronRight aria-hidden/>}</li>)}
+        {[
+          {label:"조회", count:checkedCount},
+          {label:"검토·매핑", count:items.filter(item=>item.mapping).length},
+          {label:"문서", count:items.filter(item=>item.document?.pdf).length},
+          {label:"발송", count:items.filter(item=>item.status==="sent").length},
+        ].map(({label,count},index) => <li key={label} data-complete={items.length>0 && count===items.length}>
+          <span>{items.length>0 && count===items.length ? <Check size={15} aria-hidden/> : index+1}</span>
+          <strong>{label}</strong><small>{count}{index===0 ? "/"+items.length : "건"}</small>
+          <div aria-hidden="true" className="stage-track"><i style={{width:(items.length ? 100*count/items.length : 0)+"%"}}/></div>
+        </li>)}
       </ol>
       <details className="batch-composer" open={items.length===0?true:undefined}>
         <summary>시리얼 추가<span>여러 고객을 조회 목록에 추가합니다</span></summary>
@@ -3542,13 +3867,17 @@ function BatchWorkflowPanel({
         </form>
       </details>
       {progress&&<div role="status" className="batch-progress"><span>{progress.message}</span><span>{progress.current} / {progress.total}</span><progress max={progress.total||1} value={progress.current}/></div>}
-      <div className={`batch-layout ${detailOpen?"has-detail":""}`}>
+      <div className="batch-layout">
         <div className="min-w-0">
           <div className="batch-filterbar"><div className="relative min-w-[200px] flex-1"><Search aria-hidden className="absolute left-3 top-3 size-4 text-muted-foreground"/><Input aria-label="일괄 처리 목록 검색" className="pl-9" placeholder="고객사, 시리얼, 담당자 검색" value={rowQuery} onChange={event=>setRowQuery(event.target.value)}/></div>
             <select aria-label="일괄 처리 상태" className={selectClassName} value={rowFilter} onChange={event=>setRowFilter(event.target.value)}><option value="all">모든 상태</option><option value="review">검토 필요</option><option value="unmapped">매핑 없음</option><option value="pdf">PDF 미준비</option><option value="failed">실패</option><option value="sent">티켓 생성 / 테스트 완료</option><option value="solve-warning">자동 해결 확인 필요</option></select>
             <Button variant="outline" onClick={event=>{rowTrigger.current=event.currentTarget;setMappingOpen(true);setDetailItemId(null);}}><SlidersHorizontal aria-hidden/>담당자 매핑</Button>
           </div>
           <div className="batch-list-meta"><span>표시 <strong>{visibleItems.length}</strong> / 전체 {items.length}건 · 정상 판정 {normalCount}건</span><label><input type="checkbox" checked={selectedOnly} onChange={event=>setSelectedOnly(event.target.checked)}/>선택됨만</label><Button variant="ghost" size="sm" disabled={busy} onClick={()=>visibleItems.filter(item=>item.result).forEach(item=>onToggle(item.id,true))}>현재 결과 선택</Button></div>
+          {items.length>0 && !visibleItems.length && <div className="batch-filter-empty" role="status">
+            <span>조건에 맞는 항목이 없습니다.</span>
+            <Button variant="outline" onClick={()=>{setRowFilter("all");setRowQuery("");setSelectedOnly(false);}}>조건 초기화</Button>
+          </div>}
           <div className="batch-mobile-list">{visibleItems.map(item=><article key={item.id} className="batch-mobile-card" data-selected={item.selected||undefined}>
             <header><label className="flex min-w-0 items-start gap-3"><input type="checkbox" aria-label={`${item.serial} 선택`} checked={item.selected} disabled={busy||!item.result} onChange={event=>onToggle(item.id,event.target.checked)}/><span><strong>{item.result?.companyName||"조회 대기"}</strong><span className="block font-mono text-xs text-muted-foreground">{item.serial}</span></span></label><Button variant="ghost" size="icon" aria-label={`${item.serial} 상세 보기`} onClick={event=>{rowTrigger.current=event.currentTarget;setDetailItemId(item.id);setMappingOpen(false);}}><ChevronRight aria-hidden/></Button></header>
             <div className="batch-mobile-states"><span>점검<strong>{item.result?(item.normal?"정상":"검토 필요"):formatBatchStatus(item.status)}</strong></span><span>문서<strong>{item.document?.pdf?"PDF 준비":item.document?"DOCX만":"미생성"}</strong></span><span>발송<strong>{formatBatchSendResult(item)}</strong></span></div>
@@ -3737,11 +4066,13 @@ function BatchWorkflowPanel({
           </div>}
         </DetailDrawer>
       </div>
-      {selectedCount>0&&<div className="batch-actionbar"><div><strong>선택 {selectedCount}건</strong><span>문서 생성 가능 {readyForDocumentsCount} · 발송 가능 {readyForSendCount}</span>{hiddenSelected>0&&<span className="text-amber-700 dark:text-amber-300">현재 필터에서 숨겨진 선택 {hiddenSelected}건 포함</span>}</div><div className="flex flex-wrap items-center gap-2">
+      {selectedCount>0&&<div className="batch-actionbar" data-expanded={manageSelection} data-hidden-selection={hiddenSelected>0}><div><strong>선택 {selectedCount}건</strong><span>문서 생성 가능 {readyForDocumentsCount} · 발송 가능 {readyForSendCount}</span>{hiddenSelected>0&&<span className="text-amber-700 dark:text-amber-300">현재 필터에서 숨겨진 선택 {hiddenSelected}건 포함</span>}</div>
+        <Button type="button" className="manage-selection" variant="ghost" aria-expanded={manageSelection} onClick={()=>setManageSelection(value=>!value)}>{manageSelection?"접기":"선택 관리"}</Button>
+        <div className="batch-actions flex flex-wrap items-center gap-2">
         <Button variant="ghost" size="sm" disabled={busy||!selectedCount} onClick={()=>items.filter(item=>item.selected).forEach(item=>onToggle(item.id,false))}>선택 해제</Button><Button variant="ghost" size="sm" disabled={busy||!selectedCount} onClick={onDeleteSelected}>목록에서 제거</Button>
-        <Button variant="outline" disabled={busy||!readyForDocumentsCount} onClick={onGenerateDocuments}><FileText aria-hidden/>문서 생성 / PDF 재시도 {readyForDocumentsCount||""}</Button>
+        <Button className="batch-generate" disabled={busy||!readyForDocumentsCount} onClick={onGenerateDocuments}><FileText aria-hidden/>문서 생성 / PDF 재시도 {readyForDocumentsCount||""}</Button>
         <select aria-label="일괄 Zendesk 발송 모드" className={selectClassName} disabled={busy} value={sendMode} onChange={event=>onSendModeChange(event.target.value)}><option value="default">기본값 ({defaultSendModeLabel})</option><option value="dry-run">테스트 전송</option><option value="real" disabled={!canRealSend}>실제 전송</option></select>
-        <Button disabled={busy||!readyForSendCount} onClick={onSend}><Send aria-hidden/>{sendMode==="real"?"발송 내용 확인":"테스트 내용 확인"} {readyForSendCount||""}</Button>
+        <Button className="batch-review" variant="outline" disabled={busy||!readyForSendCount} onClick={onSend}><Send aria-hidden/>{sendMode==="real"?"발송 내용 확인":"테스트 내용 확인"} {readyForSendCount||""}</Button>
       </div></div>}
     </section>
   );

@@ -2,13 +2,14 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { Server, ClipboardCheck, Layers, Mail, History, FolderOpen, Settings2, Users, ChevronRight, Menu, LogOut, PanelLeftClose } from "lucide-react";
+import { Server, CalendarDays, ClipboardCheck, Layers, Mail, History, FolderOpen, Settings2, Users, ChevronRight, Menu, LogOut, PanelLeftClose } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { ThemeToggle } from "@/components/theme-toggle";
 
-export type WorkspaceTab = "check" | "batch" | "mail" | "history" | "documents" | "settings" | "admin";
+export type WorkspaceTab = "schedule" | "check" | "batch" | "mail" | "history" | "documents" | "settings" | "admin";
 const pages = [
+  {id:"schedule",label:"점검 일정",group:"업무",icon:CalendarDays,description:"영업 예정 시기를 참고해 준비할 점검을 확인하세요. 원본 시트는 읽기 전용입니다."},
   {id:"check",label:"점검 데이터",group:"업무",icon:ClipboardCheck,description:"수집 결과를 검토하고 확인서를 준비하세요."},
   {id:"batch",label:"일괄 점검",group:"업무",icon:Layers,description:"여러 고객의 점검부터 발송까지, 단계별로 확인하세요."},
   {id:"mail",label:"메일 발송",group:"업무",icon:Mail,description:"받는 사람과 확인서를 확인하고 메일을 작성하세요."},
@@ -25,7 +26,8 @@ export function WorkspaceShell({tab,onTabChange,children,email,role,preview,real
   const [menuOpen,setMenuOpen]=useState(false);
   useEffect(()=>{window.scrollTo({top:0,behavior:"auto"});},[tab]);
   const page=pages.find(item=>item.id===tab)!;
-  const available=pages.filter(item=>item.id!=="admin"||role==="admin");
+  const viewing = role === "viewer";
+  const available=pages.filter(item=>viewing ? item.id==="settings" : item.id!=="admin"||role==="admin");
   const select=(next:WorkspaceTab)=>{onTabChange(next);setMenuOpen(false);};
   const navigation=()=>available.map((item,index)=>{
     const Icon=item.icon;
@@ -40,17 +42,17 @@ export function WorkspaceShell({tab,onTabChange,children,email,role,preview,real
     <aside className="workspace-sidebar" aria-label="주요 메뉴">
       <div className="workspace-brand"><Server aria-hidden/><span>Check Server</span></div>
       <nav className="workspace-navigation" aria-label="작업 화면">{navigation()}</nav>
-      <div className="workspace-sidebar-footer"><span className="connection-dot"/>{preview?"가상 데이터 프리뷰":"점검 워크스페이스"}<p>업무 · 기록 · 연결</p></div>
+      <div className="workspace-sidebar-footer"><span className="connection-dot" aria-hidden/>{preview?"가상 데이터 프리뷰":"점검 워크스페이스"}<p>업무 · 기록 · 연결</p></div>
     </aside>
     <div className="workspace-main">
       <header className="workspace-topbar">
-        <Button className="workspace-menu" variant="ghost" size="icon" aria-label="메뉴 열기" onClick={()=>setMenuOpen(true)}><Menu/></Button>
+        <Button className="workspace-menu" variant="ghost" size="icon" aria-label="메뉴 열기" onClick={()=>setMenuOpen(true)} aria-expanded={menuOpen}><Menu/></Button>
         <div className="workspace-breadcrumb"><span>{page.group}</span><ChevronRight aria-hidden/><strong>{page.label}</strong></div>
-        <div className="workspace-account"><span className="environment-label">{preview?"프리뷰":realSend?"운영 · 실발송 가능":"테스트 전송"}</span><ThemeToggle/><span className="account-avatar" aria-hidden>{email.slice(0,1).toUpperCase()}</span><span className="account-email" title={email}>{email}</span><Button variant="ghost" size="icon" aria-label="로그아웃" onClick={onSignOut}><LogOut/></Button></div>
+        <div className="workspace-account"><span className="environment-label">{viewing?"조회 전용":preview?"프리뷰":realSend?"운영 · 실발송 가능":"테스트 전송"}</span><ThemeToggle/><span className="account-avatar" aria-hidden>{email.slice(0,1).toUpperCase()}</span><span className="account-email" title={email}>{email}</span><Button variant="ghost" size="icon" aria-label="로그아웃" onClick={onSignOut}><LogOut/></Button></div>
       </header>
       <div id="workspace-content" className="workspace-content" tabIndex={-1}>
         {preview&&<div className="workspace-preview-note"><span>샘플 고객으로 화면을 확인하는 프리뷰입니다. 실제 발송·초대는 실행되지 않습니다.</span><Link href="/">실제 계정 로그인<ChevronRight aria-hidden/></Link></div>}
-        <div className="workspace-pagehead"><div><h1>{page.label}</h1><p>{page.description}</p></div>{busy&&<span role="status" className="workspace-busy"><span className="busy-dot"/>{busy}</span>}</div>
+        <div className="workspace-pagehead"><div><h1>{page.label}</h1><p>{viewing ? "본인 설정과 저장된 매핑을 확인하세요." : page.description}</p></div>{busy&&<span role="status" className="workspace-busy"><span className="busy-dot"/>{busy}</span>}</div>
         {children}
       </div>
     </div>
@@ -63,5 +65,5 @@ export function WorkspaceShell({tab,onTabChange,children,email,role,preview,real
 
 export function WorkspacePanel({value,activeValue,keepMounted=false,children}:{value:WorkspaceTab;activeValue:WorkspaceTab;keepMounted?:boolean;children:ReactNode}) {
   if(value!==activeValue&&!keepMounted)return null;
-  return <div data-slot="workspace-panel" hidden={value!==activeValue}>{children}</div>;
+  return <div data-slot="workspace-panel" data-tab={value} hidden={value!==activeValue}>{children}</div>;
 }

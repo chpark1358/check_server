@@ -1,4 +1,4 @@
-import { checkFieldIssue, CHECK_FIELD_LABELS, type CheckFieldKey, type CheckResultQuality } from "@/lib/check-result-quality";
+import { checkFieldIssue, diskUsageTone, CHECK_FIELD_LABELS, type CheckFieldKey, type CheckResultQuality } from "@/lib/check-result-quality";
 
 type QualityResult = { quality?: CheckResultQuality };
 
@@ -78,6 +78,6 @@ export function getBatchCheckReviewReasons(result: BatchCheckResult, options: { 
     .filter(disk => checkFieldIssue(result, `disks.${disk}.usedPercent`) === null)
     .map(disk => result.disks[disk].usedPercent);
   const maxDiskUsage = usages.length ? Math.max(...usages) : null;
-  if (maxDiskUsage !== null && maxDiskUsage >= 80 && !options.ignoreDiskUsage) reasons.push(`파티션 최대 ${maxDiskUsage}%`);
+  if (maxDiskUsage !== null && diskUsageTone(maxDiskUsage) !== "neutral" && !options.ignoreDiskUsage) reasons.push(`파티션 최대 ${maxDiskUsage}%`);
   return reasons;
 }

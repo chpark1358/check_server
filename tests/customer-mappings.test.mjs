@@ -60,7 +60,7 @@ function harness(result = { data: { mappings: [mapping()], revision: nextRevisio
       ...api, apiOk: (_, payload) => ({ status: 200, body: payload }),
       readJsonObject: async (request) => request.body,
       requireRole: async (_request, _id, role) => {
-        assert.equal(role, "viewer"); return { user: { id: "trusted-owner" }, supabase };
+        assert.equal(role, Object.hasOwn(_request, "body") ? "operator" : "viewer"); return { user: { id: "trusted-owner" }, supabase };
       },
       withApiHandler: async (_, fn) => {
         try { return await fn("test"); } catch (error) {

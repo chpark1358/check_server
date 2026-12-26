@@ -19,6 +19,14 @@ export type CheckResultQuality = { version: 1; missingFields: CheckFieldKey[]; i
 type QualityResult = { quality?: CheckResultQuality };
 export type CheckFieldIssue = "missing" | "invalid" | null;
 
+// The report has only normal/abnormal columns. Both levels above normal
+// need review. Missing or invalid measurements cannot establish a pass.
+export function diskUsageTone(percent: number | null) {
+  if (percent === null || !Number.isFinite(percent) || percent < 0 || percent > 100) return "unknown";
+  if (percent >= 90) return "danger";
+  return percent >= 80 ? "warning" : "neutral";
+}
+
 export function checkFieldIssue(result: QualityResult, key: CheckFieldKey): CheckFieldIssue {
   const raw = (result as Record<string, unknown>).raw;
   const quality = result.quality ?? (raw && typeof raw === "object" && !Array.isArray(raw) ? collectCheckResultQuality(raw as Record<string, unknown>) : undefined);

@@ -24,6 +24,16 @@ function collectedResult() {
   };
 }
 
+test("partition meters, summary, and batch review agree at warning and danger thresholds", () => {
+  const result=collectedResult();
+  for(const [percent,tone] of [[0,"neutral"],[75,"neutral"],[79.9,"neutral"],[80,"warning"],[89.9,"warning"],[90,"danger"],[100,"danger"]]){
+    result.disks.storage.usedPercent=percent;
+    assert.equal(quality.diskUsageTone(percent),tone);
+    assert.equal(presentation.getBatchCheckReviewReasons(result).length,tone==="neutral"?0:1);
+  }
+  for(const absent of [null,NaN,101,-1])assert.equal(quality.diskUsageTone(absent),"unknown");
+});
+
 test("presentation preserves real zero metrics and false service evidence", () => {
   const result = collectedResult();
   result.flags.agent = false;
