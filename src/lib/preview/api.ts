@@ -4,6 +4,7 @@ import type { Session } from "@supabase/supabase-js";
 import type { CheckResult } from "@/components/check-flow/check-flow-panel";
 import { parseCcEmails } from "@/lib/cc-recipients";
 import { previewScheduleOverview } from "@/lib/preview/schedules";
+import { sampleMonitor } from "@/lib/preview/monitor";
 
 export type PreviewApi = (path: string, init?: RequestInit) => Promise<unknown>;
 
@@ -93,6 +94,7 @@ const allowedMethods: Record<string, string[]> = {
   "/api/zendesk/uploads/generated": ["POST"], "/api/zendesk/uploads": ["POST"],
   "/api/zendesk/tickets": ["POST"], "/api/zendesk/tickets/preview": ["POST"],
   "/api/admin/overview": ["GET"],
+  "/api/admin/monitor": ["GET"],
   "/api/zendesk/connection": ["GET", "POST"],
 };
 
@@ -375,6 +377,21 @@ export function createPreviewApi(): PreviewApi {
     }
     if (u.pathname === "/api/zendesk/tickets") return wrap({ dryRun: true, duplicate: false, ticketId: null, ticketUrl: null, autoSolveStatus: "not_requested", autoSolveError: null, ccEmails: parseCcEmails(body.ccEmails, stringValue(body.requesterEmail)), ccEvidence: "recorded", previewPayload: previewTicket(body) });
     if (u.pathname === "/api/zendesk/tickets/preview") return wrap({ preview: { dryRunOnly: true, ticket: previewTicket(body) } });
+    if (u.pathname==="/api/admin/monitor"){
+      const days=u.searchParams.get("days")??"1";
+      if(!["1","7","30"].includes(days))throw new Error("기간을 확인하세요.");
+      return wrap({monitor:sampleMonitor(days as "1"|"7"|"30",now).monitor});
+    }
+    if(u.pathname==="/api/admin/overview" && /^00000000-1234-4000-8000-\d{12}$/.test(u.searchParams.get("q")??"")){
+      const id=u.searchParams.get("q");
+      const demo=sampleMonitor("30",now);
+      const select=<T extends {id:string}>(list:T[])=>list.filter(row=>row.id===id);
+      return wrap({summary:{auditEvents24h:17,documents24h:5,ticketSends24h:2,failedTicketSends:0,pendingInvites:0},users:[],
+        auditLogs:select(demo.audit).map(row=>({id:row.id,action:row.action,createdAt:row.created_at,metadata:{errorCode:row.code},targetType:"solution_serial"})),
+        documents:select(demo.docs).map(row=>({id:row.id,createdAt:row.created_at,companyName:"예시 조직",serial:"LO00001001",pdfStatus:row.pdf_status,expiresAt:new Date(Date.parse(row.created_at)+30*DAY).toISOString()})),
+        ticketSends:select(demo.sends).map(row=>({id:row.id,createdAt:row.created_at,subject:"가상 진단 요청",status:row.status,attachmentCount:1,autoSolved:false})),
+      });
+    }
     if (u.pathname === "/api/admin/overview") return wrap({
       summary: { auditEvents24h: 3, documents24h: 2, ticketSends24h: 1, failedTicketSends: 1, pendingInvites: 0 },
       users: [{ id: "preview", email: "operator@demo.example", displayName: "예시 운영자", role: "admin", createdAt: new Date(now).toISOString(), updatedAt: null, invitedAt: null, emailConfirmedAt: new Date(now).toISOString(), lastSignInAt: new Date(now).toISOString() }],

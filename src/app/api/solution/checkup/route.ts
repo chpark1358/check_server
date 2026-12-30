@@ -27,11 +27,13 @@ export function POST(request: NextRequest) {
     const { token, tokenType } = readSolutionSessionFromRequest(request, auth.user.id);
 
     let result: CheckResult;
+    const started=Date.now();
     try {
       ({ result } = await fetchCheckup(serial, token, tokenType));
     } catch (error) {
       await writeAuditLog(auth.supabase, auth.user, "solution.checkup_failed", "solution_serial", serial, {
         requestId,
+        durationMs:Math.max(0,Date.now()-started),
         serial,
         errorCode: error instanceof ApiError ? error.code : "SOLUTION_CHECKUP_FAILED",
         errorSummary: error instanceof Error ? error.message : String(error),
@@ -43,6 +45,7 @@ export function POST(request: NextRequest) {
     const { previous, audit } = await inspectionHistory(auth.supabase, auth.user.id, result, process.env.VERCEL_ENV ?? "development");
     await writeAuditLog(auth.supabase, auth.user, "solution.checkup", "solution_serial", result.serial || serial, {
       requestId,
+      durationMs:Math.max(0,Date.parse(retrievedAt)-started),
       companyId: result.companyId,
       companyName: result.companyName,
       warningsCount: result.warnings.length,

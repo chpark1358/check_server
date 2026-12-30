@@ -67,7 +67,7 @@ export function adminFilterExpression(criteria: AdminCriteria, countOnly = false
   if (criteria.q) {
     // Search metacharacters are literal. Quoting prevents PostgREST filter injection.
     const pattern = quoteAdminFilter("%" + criteria.q.replace(/[\\%_*]/g, "\\$&") + "%");
-    terms.push("or(" + columns[criteria.section].map(column => column + ".ilike." + pattern).join(",") + ")");
+    terms.push("or(" + (UUID.test(criteria.q) ? "id.eq."+criteria.q+"," : "") + columns[criteria.section].map(column => column + ".ilike." + pattern).join(",") + ")");
   }
   if (!countOnly && criteria.cursor) {
     const { createdAt, id } = criteria.cursor;

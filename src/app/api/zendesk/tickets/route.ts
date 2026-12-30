@@ -92,9 +92,13 @@ export function POST(request: NextRequest) {
     }
 
     let result: Awaited<ReturnType<typeof createZendeskTicket>>;
+    const started=Date.now();
+    let durationMs:number;
     try {
       result = await createZendeskTicket(draft);
+      durationMs=Math.max(0,Date.now()-started);
     } catch (error) {
+      durationMs=Math.max(0,Date.now()-started);
       const failure = classifyTicketSendFailure(error instanceof ApiError ? error.code : null, draft.dryRun);
       const recorded = await updateTicketSend(auth.supabase, {
         ...input, status: failure.status, errorSummary: failure.errorSummary,
@@ -103,7 +107,7 @@ export function POST(request: NextRequest) {
         auth.supabase, auth.user,
         failure.retrySafe && recorded ? "zendesk.ticket.send_failed" : "zendesk.ticket.send_result_unknown",
         "zendesk_ticket", null,
-        { requestId, idempotencyKey: draft.idempotencyKey, organizationId: draft.organizationId, autoSolve: draft.autoSolve },
+        { requestId, idempotencyKey: draft.idempotencyKey, organizationId: draft.organizationId, autoSolve: draft.autoSolve, dryRun:draft.dryRun, durationMs },
       );
       if (!failure.retrySafe || !recorded) throw resultUnknownError();
       throw error;
@@ -157,6 +161,7 @@ export function POST(request: NextRequest) {
 
     await writeSendAudit(auth.supabase, auth.user, "zendesk.ticket.send", "zendesk_ticket", result.ticketId, {
       requestId, idempotencyKey: draft.idempotencyKey, dryRun: result.dryRun,
+      durationMs,
       organizationId: draft.organizationId, autoSolve: draft.autoSolve,
       autoSolveStatus, autoSolveRecordedAt, uploadCount: draft.uploadTokens.length,
     });

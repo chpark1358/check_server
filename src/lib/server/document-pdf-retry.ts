@@ -74,14 +74,17 @@ export async function retryDocumentPdf(auth: AuthContext, id: string) {
   let docxSize = 0;
   let failurePersisted = false;
 
+  let conversionMs:number|null=null;
   try {
     assertAccess(auth, document);
     const docx = await downloadDocumentObject(auth.supabase, document.docx_path);
     docxSize = docx.byteLength;
     assertAccess(auth, document);
     let pdf: Buffer;
+    const conversionStart=Date.now();
     try {
       pdf = await convertDocxToPdf(docx, buildDocumentDisplayFileName(document.company_name, document.created_at, "docx"));
+      conversionMs=Math.max(0,Date.now()-conversionStart);
       if (!pdf.subarray(0, 5).equals(Buffer.from("%PDF-"))) {
         throw new PdfConverterError("PDF_CONVERTER_INVALID_RESPONSE", "변환 서비스가 올바른 PDF 파일을 반환하지 않았습니다.");
       }
@@ -93,7 +96,7 @@ export async function retryDocumentPdf(auth: AuthContext, id: string) {
       });
       if (!released) throw new ApiError(409, "PDF_RETRY_CLAIM_LOST", "다른 PDF 재시도 결과가 반영되었습니다. 새로고침으로 문서 상태를 확인해 주세요.");
       failurePersisted = true;
-      await audit(auth, document, "failed", { code: status.code, phase: "conversion" });
+      await audit(auth, document, "failed", { code: status.code, phase: "conversion", durationMs:conversionMs??Math.max(0,Date.now()-conversionStart) });
       return response(document, docxSize, null, status, false);
     }
 
@@ -114,7 +117,7 @@ export async function retryDocumentPdf(auth: AuthContext, id: string) {
     if (saveError) throw databaseError(saveError, "PDF_RETRY_SAVE_FAILED", "PDF 변환 결과의 저장을 확인할 수 없습니다. 새로고침으로 문서 상태를 확인해 주세요.");
     commitOutcomeUncertain = false;
     if (!saved) throw new ApiError(409, "PDF_RETRY_CLAIM_LOST", "문서가 만료되었거나 다른 재시도가 진행 중입니다. 새로고침으로 문서 상태를 확인해 주세요.");
-    await audit(auth, saved, "success");
+    await audit(auth, saved, "success", {durationMs:conversionMs});
     return response(saved, docxSize, pdf.byteLength, { ok: true }, false);
   } catch (error) {
     // An interrupted UPDATE may still commit after a read-back. Keep the object

@@ -15,7 +15,7 @@ function fixture() {
   const forbidden = name => () => { forbiddenCalls.push(name); throw new Error("Forbidden preview side effect: " + name); };
   const modules = new Map();
   const pureImport = name => {
-    if (!['@/lib/preview/schedules','@/lib/schedule-data'].includes(name)) return forbidden("runtime import")();
+    if (!['@/lib/preview/schedules','@/lib/schedule-data','@/lib/admin-monitor','@/lib/preview/monitor'].includes(name)) return forbidden("runtime import")();
     if (modules.has(name)) return modules.get(name);
     const exports = {}; modules.set(name,exports);
     vm.runInNewContext(ts.transpileModule(readFileSync(new URL("../src/"+name.slice(2)+".ts", import.meta.url), "utf8"), {
@@ -277,7 +277,7 @@ test("admin fixture uses camelCase metadata consumed by the real table", async (
 test("all supported preview paths are local; real-send flags cannot trigger external effects", async () => {
   const f = fixture(), api = f.createPreviewApi();
   const reads = [
-    "/api/health", "/api/settings/zendesk", "/api/user/preferences", "/api/user/customer-mappings",
+    "/api/health", "/api/admin/monitor", "/api/settings/zendesk", "/api/user/preferences", "/api/user/customer-mappings",
     "/api/engineer-signatures", "/api/documents", "/api/history/overview", "/api/history/ticket-sends",
     "/api/zendesk/organizations?query=sample", "/api/zendesk/users?organizationId=101", "/api/admin/overview",
   ];

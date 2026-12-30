@@ -5,8 +5,9 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import type { PreviewApi } from "@/lib/preview/api";
 import type { ZendeskConnectionResult as Result } from "@/lib/zendesk-connection";
+import type { ZendeskProbe } from "@/lib/admin-monitor";
 
-type Props = { accessToken: string; apiClient?: PreviewApi };
+type Props = { accessToken: string; apiClient?: PreviewApi; onProbe?: (probe:ZendeskProbe)=>void };
 
 async function loadConnection(props: Props, method: "GET" | "POST", signal: AbortSignal): Promise<Result> {
   const init: RequestInit = { method, signal, cache: "no-store" };
@@ -29,6 +30,15 @@ function ConnectionPanel(props: Props) {
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
   const { accessToken, apiClient } = props;
+  const onProbe=props.onProbe;
+  useEffect(()=>{
+    onProbe?.({
+      state:busy?"loading":error?"error":!result?.connection?.configured?"unset":result.readAccess??"unavailable",
+      available:result?.capabilities?.filter(c=>c.status==="available").length??0,
+      total:result?.capabilities?.length??0,
+      verifiedAt:result?.verifiedAt,
+    });
+  },[busy,result,error,onProbe]);
 
   useEffect(() => {
     const controller = new AbortController(); request.current = controller;
