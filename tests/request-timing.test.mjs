@@ -95,6 +95,54 @@ test("Redis transport counts and durations are request-local and only visible on
     }
   }));
 
+test("Preview rate transport preserves the two independent Upstash scopes, budgets and 429s", async (t) =>
+  withEnv({ VERCEL_ENV: "preview", KV_REST_API_URL: "https://redis.example.invalid", KV_REST_API_TOKEN: "not-a-secret" }, async () => {
+    class ApiError extends Error {
+      constructor(status, code, message) { super(message); this.status = status; this.code = code; }
+    }
+    // Intercept at the HTTP boundary. The real SDK still builds and dispatches the commands.
+    const commands = [];
+    const counters = new Map();
+    t.mock.method(globalThis, "fetch", async (_path, options) => {
+      const body = JSON.parse(options.body);
+      const reply = cmd => {
+        commands.push(cmd);
+        const key = cmd[3].split(":").slice(0, -1).join(":");
+        const used = counters.get(key) || 0;
+        if (used >= 30) return { result: [-1, 30] };
+        counters.set(key, used + 1);
+        return { result: [29 - used, 30] };
+      };
+      return Response.json(Array.isArray(body[0]) ? body.map(reply) : reply(body));
+    });
+    const limits = load("../src/lib/server/rate-limit.ts", {
+      "server-only": {}, "@/lib/server/request-timing": timing, "@/lib/server/api": { ApiError },
+    });
+    const take = (scope, actor = "fixture") => limits.enforceRateLimit("zendesk-" + scope + ":" + actor, 30, 60_000);
+    const pair = await timing.withSearchTiming(true, async () => {
+      await take("organizations");
+      await take("users");
+      return response();
+    }, "match");
+    assert.equal(pair.headers.get("x-match-rate-requests"), "2");
+    assert.ok(metrics(pair).rl_http >= 0);
+    assert.doesNotMatch(pair.headers.get("server-timing"), /fixture|redis\.example|not-a-secret/);
+    for (const scope of ["organizations", "users"]) {
+      for (let i = 1; i < 30; i++) await take(scope);
+      await assert.rejects(take(scope), { status: 429, code: "RATE_LIMITED" });
+      await take(scope, "different-actor");
+      assert.equal(counters.get("checksrv:rl:zendesk-" + scope + ":fixture"), 30);
+      assert.equal(counters.get("checksrv:rl:zendesk-" + scope + ":different-actor"), 1);
+    }
+    assert.equal(commands.length, 64);
+    for (const cmd of commands) {
+      assert.equal(cmd[0].toLowerCase(), "evalsha");
+      assert.equal(Number(cmd.at(-4)), 30);
+      assert.equal(Number(cmd.at(-2)), 60_000);
+      assert.equal(Number(cmd.at(-1)), 1);
+    }
+  }));
+
 test("checkup phase headers are scoped to successful Preview POST requests",async()=>withEnv({
   VERCEL_ENV:"preview",VERCEL_REGION:"iad1",VERCEL_GIT_COMMIT_SHA:"b".repeat(40),
 },async()=>{

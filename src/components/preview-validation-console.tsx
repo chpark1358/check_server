@@ -167,18 +167,34 @@ export function PreviewValidationConsole() {
     const run = start(); if (!run) return;
     setRateLines([]);
     setRateTrial("응답을 확인하고 있습니다.");
-    const regions = ["sin1","hnd1","icn1","sfo1"];
+    const regions = ["sin1","hnd1"];
+    const times: Record<string, number[]> = { sin1: [], hnd1: [] };
     let fingerprint: string | null = null;
     const rows: string[] = [];
     try {
+      let query = serial;
+      if (!sessionRef.current || !isCurrent(run)) throw Error();
+      const headers = {authorization:"Bearer "+sessionRef.current.access_token};
+      const status = await fetch("/api/solution/session", {headers, cache:"no-store",redirect:"error",signal:run.controller.signal});
+      if (!status.ok || !isCurrent(run)) throw Error();
+      if ((await status.json()).status === "session" && isCurrent(run)) {
+        const check = await fetch("/api/solution/checkup", {method:"POST",headers:{...headers,"Content-Type":"application/json"},
+          body:JSON.stringify({serial}),credentials:"same-origin",redirect:"error",cache:"no-store",signal:run.controller.signal});
+        if (check.ok) {
+          const {result} = await check.json();
+          if (result?.serial !== serial) throw Error();
+          if (result.companyName?.length>=2) query=result.companyName;
+        } else if (check.status !== 401) throw Error();
+      }
       // Alternate the order each round to reduce systematic time-of-day effects.
       for (let n=0;n<6;n++) {
         const order = n%2 ? [...regions].reverse() : regions;
         for (const region of order) {
           if (!isCurrent(run) || run.controller.signal.aborted || !sessionRef.current) throw Error();
-          const params = new URLSearchParams({ query:serial,serial,autoMatch:"true",includeUsers:"true" });
+          const params = new URLSearchParams({ query,serial,autoMatch:"true",includeUsers:"true" });
           const started = performance.now();
-          const r = await fetch("/api/validation/"+region+"?"+params, {
+          const path = region==="hnd1" ? "/api/zendesk/organizations" : "/api/validation/sin1";
+          const r = await fetch(path+"?"+params, {
             headers:{authorization:"Bearer "+sessionRef.current.access_token},method:"GET",credentials:"same-origin",
             cache:"no-store",redirect:"error",signal:AbortSignal.any([run.controller.signal, AbortSignal.timeout(18000)]) });
           if (!r.ok || r.headers.get("x-match-region") !== region) throw Error();
@@ -189,12 +205,15 @@ export function PreviewValidationConsole() {
           if (fingerprint && fingerprint!==identity) throw Error();
           fingerprint = identity;
           const ms = Math.round(performance.now()-started);
+          times[region].push(ms);
           rows.push(region+"   "+(n+1)+"회   "+ms+"ms");
-          setRateLines([...rows]);setRateTrial(rows.length+" / 24회 완료 · 조직·수신자 일치");
-          if (rows.length<24) await new Promise(resolve=>setTimeout(resolve,400));
+          setRateLines([...rows]);setRateTrial(rows.length+" / 12회 완료 · 조직·수신자 일치");
+          if (rows.length<12) await new Promise(resolve=>setTimeout(resolve,450));
         }
       }
-    } catch { if (isCurrent(run)) setRateTrial("측정 중단 · 계정, 요청 한도 또는 결과가 달라졌습니다. "+rows.length+" / 24회"); }
+      const median = (time:number[])=>time.slice(1).sort((a,b)=>a-b)[2];
+      setRateTrial("12/12 일치 · "+(query===serial?"시리얼":"회사명 포함")+" · 기존 "+median(times.sin1)+"ms → 수정 "+median(times.hnd1)+"ms");
+    } catch { if (isCurrent(run)) setRateTrial("측정 중단 · 계정, 요청 한도 또는 결과가 달라졌습니다. "+rows.length+" / 12회"); }
     finally {finish(run);}
   }
 
@@ -208,11 +227,11 @@ export function PreviewValidationConsole() {
     <section className="rounded-xl border bg-card p-5"><h2 className="font-semibold">현재 검증 계정</h2><p className="mt-2 text-sm">{restoring ? "로그인 확인 중" : session ? `${session.user.email} · ${role ?? "역할 확인 중"}` : "로그인 필요 — 점검 사이트에서 로그인한 뒤 이 페이지로 돌아오세요."}</p></section>
     {error && <p role="alert" className="rounded-lg border border-destructive/30 p-4 text-sm text-destructive">{error}</p>}
     <section className="space-y-3 rounded-xl border bg-card p-5">
-      <h2 className="text-lg font-semibold">Zendesk 요청 제한 시간 비교</h2>
-      <p className="text-sm leading-6 text-muted-foreground">각 실행 위치에서 6회씩 총 24회 순차 조회합니다. 기존 한도를 사용하며 CRM 로그인이나 문서 생성 없이 시리얼만 조회합니다. 메일을 발송하지 않습니다.</p>
+      <h2 className="text-lg font-semibold">Zendesk 매칭 최종 대조</h2>
+      <p className="text-sm leading-6 text-muted-foreground">CRM 세션이 유효하면 점검 1회로 회사명을 확인합니다. 기존 경로와 수정 경로를 각 6회씩 교차 조회해 첫 호출을 제외한 응답 중앙값을 보여 줍니다. 문서 생성·발송은 없습니다.</p>
       <div className="flex flex-wrap items-center gap-3">
         <label>시리얼 <input className="rounded border bg-background px-3 py-2" placeholder="숫자 8자리" autoComplete="off" maxLength={10} value={serialInput} onChange={e=>setSerialInput(e.target.value)} disabled={busy}/></label>
-        <Button disabled={busy || role!=="admin" || !/^(?:LO)?\d{8}$/i.test(serialInput.trim())} onClick={()=>void measureLimits()}>제한 시간 비교 시작</Button>
+        <Button disabled={busy || role!=="admin" || !/^(?:LO)?\d{8}$/i.test(serialInput.trim())} onClick={()=>void measureLimits()}>최종 대조 시작</Button>
         <Button variant="outline" disabled={!busy} onClick={()=>runController.current?.abort()}>중단</Button>
       </div><p role="status">{rateTrial}</p>
       {rateLines.length>0 && <details><summary>응답 시간 보기</summary><pre className="mt-3 text-sm">{rateLines.join("\n")}</pre></details>}

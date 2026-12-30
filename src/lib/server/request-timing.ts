@@ -79,7 +79,7 @@ export function isMatchTimingEnabled(request: {method?:string;nextUrl?:{pathname
   const path=request.nextUrl?.pathname;
   return process.env.VERCEL_ENV==="preview" && request.method==="GET" &&
     (path==="/api/zendesk/organizations" || path==="/api/zendesk/users" ||
-      /^\/api\/validation\/(?:sin1|hnd1|icn1|sfo1)$/.test(path ?? ""));
+      path==="/api/validation/sin1");
 }
 
 export function isCheckupTimingEnabled(request: { method?: string; nextUrl?: { pathname: string } }) {
@@ -113,6 +113,13 @@ export async function withSearchTiming<T extends { headers: Headers; status?: nu
     if (revision && /^[a-f0-9]{40,64}$/i.test(revision)) response.headers.set(prefix + "-Revision", revision);
     const region = process.env.VERCEL_REGION;
     if (region && /^[a-z]{3}[0-9]$/.test(region)) response.headers.set(prefix + "-Region", region);
+    if (state.rateRequests !== undefined && state.durations.user_lookup !== undefined &&
+        revision && /^[0-9a-f]{40}$/.test(revision) && region === "hnd1") {
+      const v = Object.fromEntries(Object.entries(state.durations)
+        .filter(([name]) => /^(server|auth|profile|org_limit|user_limit|rl_http|org_lookup|user_lookup|by_serial|oauth_max)$/.test(name))
+        .map(([k,d])=>[k,Number(d.toFixed(2))]));
+      console.info("PREVIEW_RATE_TRIAL", JSON.stringify({ rev: revision.slice(0,7), region, calls: state.rateRequests, ...v }));
+    }
     if (scope === "search") response.headers.set("X-Search-Variant", SEARCH_TIMING_VARIANT);
     else response.headers.set("Cache-Control", "private, no-store");
     return response;
