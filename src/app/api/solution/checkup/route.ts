@@ -43,16 +43,20 @@ export function POST(request: NextRequest) {
     }
 
     const retrievedAt = new Date().toISOString();
-    const { previous, audit } = await measureTiming("history", () =>
-      inspectionHistory(auth.supabase, auth.user.id, result, process.env.VERCEL_ENV ?? "development"));
-    await measureTiming("audit", () => writeAuditLog(auth.supabase, auth.user, "solution.checkup", "solution_serial", result.serial || serial, {
-      requestId,
-      durationMs:Math.max(0,Date.parse(retrievedAt)-started),
-      companyId: result.companyId,
-      companyName: result.companyName,
-      warningsCount: result.warnings.length,
-      ...audit,
-    }));
+    const { readPrevious, audit } = inspectionHistory(
+      auth.supabase, auth.user.id, result, process.env.VERCEL_ENV ?? "development",
+    );
+    const [previous] = await measureTiming("post", () => Promise.all([
+      measureTiming("history", readPrevious),
+      measureTiming("audit", () => writeAuditLog(auth.supabase, auth.user, "solution.checkup", "solution_serial", result.serial || serial, {
+        requestId,
+        durationMs: Math.max(0, Date.parse(retrievedAt) - started),
+        companyId: result.companyId,
+        companyName: result.companyName,
+        warningsCount: result.warnings.length,
+        ...audit,
+      })),
+    ]));
 
     return apiOk(requestId, { result: { ...result, retrievedAt, previous } });
   });

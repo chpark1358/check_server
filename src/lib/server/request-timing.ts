@@ -12,6 +12,8 @@ const descriptions = {
   session: "CRM session validation",
   crm: "CRM fetch and normalization",
   history: "Previous inspection read",
+  post: "History read and audit write wall time",
+  overlap: "Overlapping portion of history and audit",
   db: "Parallel search queries wall time",
   db_sum: "Sum of overlapping search query round trips",
   audit: "Audit log write round trip",
@@ -64,6 +66,10 @@ export async function withSearchTiming<T extends { headers: Headers; status?: nu
     // Checkup phase timings are for successful, authenticated Preview runs only.
     if (scope === "checkup" && (response.status !== 200 || process.env.VERCEL_ENV !== "preview")) return response;
     record(state, "server", performance.now() - state.startedAt);
+    const { history, audit, post } = state.durations;
+    if (scope === "checkup" && history !== undefined && audit !== undefined && post !== undefined) {
+      record(state, "overlap", history + audit - post);
+    }
     response.headers.set("Server-Timing", Object.entries(descriptions)
       .filter(([name]) => state.durations[name as TimingName] !== undefined)
       .map(([name, description]) => `${name};dur=${state.durations[name as TimingName]!.toFixed(2)};desc="${description}"`)

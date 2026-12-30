@@ -157,3 +157,16 @@ test("API instrumentation preserves authorization and JSON responses on success 
   assert.equal((await denied.json()).code, "FORBIDDEN");
   assert.ok(metrics(denied).serialize >= 0);
 }));
+
+test("checkup overlap never double counts the post-CRM phase",async()=>withEnv({VERCEL_ENV:"preview"},async()=>{
+  const res=await timing.withSearchTiming(true,async()=>{
+    await timing.measureTiming("post",()=>Promise.all([
+      timing.measureTiming("history",()=>sleep(20)),
+      timing.measureTiming("audit",()=>sleep(20)),
+    ]));
+    return response();
+  },"checkup");
+  const m=metrics(res);
+  assert.ok(m.post>=Math.max(m.history,m.audit));
+  assert.ok(Math.abs(m.overlap-Math.max(0,m.history+m.audit-m.post))<0.05);
+}));
