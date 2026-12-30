@@ -44,6 +44,8 @@ export type DocumentLibraryPanelProps = {
   onDownload: (url: string, fileName: string) => void;
   onPreviewPdf: (url: string) => void;
   onResolvePdfPreview?: (url: string) => Promise<string | null>;
+  onCompare?: (doc: DocumentLibraryItem) => void;
+  onCustomer?: (serial:string)=>void;
   onUseForMail: (doc: DocumentLibraryItem) => void;
   onRetryPdf?: (doc: DocumentLibraryItem) => Promise<DocumentLibraryItem>;
   loading?: boolean;
@@ -98,7 +100,7 @@ function PdfBadge({ doc }: { doc: DocumentLibraryItem }) {
   return <span className={"inline-flex items-center gap-1 text-xs " + (!doc.pdf && selectedPdfFailed(doc) ? "text-destructive" : "text-muted-foreground")}>{!doc.pdf && selectedPdfFailed(doc) && <XCircle className="size-3.5" aria-hidden />}{pdfLabel(doc)}</span>;
 }
 
-export function DocumentLibraryPanel({ documents, summary, filtersChanged = false, query, attachedFilter, statusFilter, expiryFilter, createdRange, asOf, busy, onQueryChange, onAttachedFilterChange, onStatusFilterChange, onExpiryFilterChange, onCreatedRangeChange, onSearch, onDownload, onPreviewPdf, onResolvePdfPreview, onUseForMail, onRetryPdf, loading = false, error, hasLoaded = true, pageNumber = 1, canPrevious = false, hasMore = false, onPrevious, onNext, onReset }: DocumentLibraryPanelProps) {
+export function DocumentLibraryPanel({ documents, summary, filtersChanged = false, query, attachedFilter, statusFilter, expiryFilter, createdRange, asOf, busy, onQueryChange, onAttachedFilterChange, onStatusFilterChange, onExpiryFilterChange, onCreatedRangeChange, onSearch, onDownload, onPreviewPdf, onResolvePdfPreview, onCompare, onCustomer, onUseForMail, onRetryPdf, loading = false, error, hasLoaded = true, pageNumber = 1, canPrevious = false, hasMore = false, onPrevious, onNext, onReset }: DocumentLibraryPanelProps) {
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [selected, setSelected] = useState<DocumentLibraryItem | null>(null);
@@ -238,6 +240,9 @@ export function DocumentLibraryPanel({ documents, summary, filtersChanged = fals
       <DetailDrawer id="document-detail" open={detailsOpen} onOpenChange={handleOpenChange} title="문서 미리보기" description="파일과 사용 가능 기간을 확인하세요." returnFocus={() => triggerRef.current?.isConnected ? triggerRef.current : resultHeadingRef.current}>
         {selected && <div className="space-y-5">
           <div className="flex items-start justify-between gap-3"><div><h3 className="text-base font-semibold">{selected.companyName || "고객사 기록 없음"}</h3><p className="mt-1 text-sm text-muted-foreground">{selected.serial || "시리얼 기록 없음"}</p></div><ExpiryBadge doc={selected} now={now} /></div>
+          {selected.pdf && onCompare && <Button variant="outline" className="min-h-11 w-full" type="button" disabled={fileActionsDisabled}
+            onClick={()=>runFileAction(()=>{handleOpenChange(false);onCompare(selected)})}>확인서 이미지 비교</Button>}
+          {onCustomer && selected.serial && <Button type="button" className="min-h-11 w-full" variant="outline" onClick={()=>{handleOpenChange(false);onCustomer(selected.serial)}}>이 고객사 통합 이력</Button>}
           {previewUrl && !fileActionsDisabled ? <div className="overflow-hidden rounded-lg border bg-muted"><iframe title={selected.companyName + " 점검 확인서 PDF"} src={previewUrl + "#toolbar=0"} className="h-[480px] w-full" /></div> : <div className="rounded-lg border bg-muted/30 px-5 py-7 text-center"><FileText className="mx-auto mb-3 size-9 text-muted-foreground" aria-hidden /><p className="break-words text-sm font-medium">{selected.pdf?.fileName ?? selected.docx.fileName}</p><p className="mt-2 text-xs leading-relaxed text-muted-foreground">{selectedExpiry === "expired" ? "파일 사용 기한이 만료되었습니다." : selectedExpiry === "unknown" ? "파일 사용 기한을 확인할 수 없습니다." : selected.pdf ? "PDF를 불러와 문서 내용을 확인하세요." : "DOCX 파일을 다운로드해 내용을 확인하세요."}</p>{selected.pdf && <Button variant="outline" className="mt-4 min-h-11" disabled={fileActionsDisabled || previewLoading} onClick={() => runFileAction(() => { if (onResolvePdfPreview) void loadPreview(); else onPreviewPdf(selected.pdf!.downloadUrl); })}>{previewLoading ? <Loader2 className="animate-spin" aria-hidden /> : <Eye aria-hidden />}{previewLoading ? "불러오는 중" : "PDF 미리보기"}</Button>}</div>}
           {previewMessage && <p role="status" className="text-xs leading-relaxed text-muted-foreground">{previewMessage}</p>}
           {!selected.pdf && onRetryPdf && <div className="rounded-lg border bg-primary/5 p-3"><Button variant="outline" className="min-h-11 w-full" disabled={fileActionsDisabled} onClick={() => void retryPdf()}>{retryingId === selected.id ? <Loader2 className="animate-spin" aria-hidden /> : <RotateCcw aria-hidden />}{retryingId === selected.id ? "PDF 변환 중" : "PDF만 다시 시도"}</Button><p role="status" className="mt-2 text-xs leading-relaxed text-muted-foreground">저장된 DOCX로 변환합니다. 원본과 문서 ID·보관 기한은 유지됩니다.</p></div>}

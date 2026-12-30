@@ -12,6 +12,8 @@ import { Label } from "@/components/ui/label";
 import type { PreviewApi } from "@/lib/preview/api";
 import { formatAutoSolveLabel, formatAutoSolveRecord, formatCcRecipients, type AutoSolveOutcome, type CcRecipientRecord } from "@/lib/ticket-send-presentation";
 import { ZendeskConnectionPanel } from "@/components/zendesk-connection-panel";
+import { AdminMonitor } from "@/components/admin-monitor";
+import type { ZendeskProbe, Source } from "@/lib/admin-monitor";
 import {
   Select,
   SelectContent,
@@ -104,6 +106,7 @@ type AdminOverview = {
 };
 
 type AdminConsoleProps = {
+  userId: string;
   accessToken: string;
   apiClient?: PreviewApi;
 };
@@ -124,6 +127,10 @@ const actionLabels: Record<string, string> = {
   "admin.user.invite_profile_failed": "초대 권한 저장 실패",
   "document.check_report.generate": "점검서 생성",
   "document.check_report.download": "점검서 다운로드",
+  "document.check_report.pdf_retry.success": "PDF 재시도 성공",
+  "document.check_report.pdf_retry.failed": "PDF 재시도 실패",
+  "document.check_report.pdf_retry.recovery_needed": "PDF 저장 상태 확인",
+  "zendesk.ticket.send_result_unknown": "젠데스크 발송 결과 미확정",
   "document.check_report.preview": "점검서 미리보기",
   "engineer_signature.upload": "점검자 서명 등록",
   "engineer_signature.delete": "점검자 서명 삭제",
@@ -190,8 +197,11 @@ type AdminDetail =
 const sectionNames: Record<AdminSection, string> = { audit: "감사 로그", sends: "발송 이력", documents: "문서 이력", users: "사용자 · 초대" };
 const pageSize = 15;
 
-export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
+export function AdminConsole({ userId, accessToken, apiClient }: AdminConsoleProps) {
   const [overview, setOverview] = useState<AdminOverview | null>(null);
+  const [monitorOpen,setMonitorOpen]=useState(true);
+  const [probe,setProbe]=useState<ZendeskProbe>({state:"loading",available:0,total:0});
+  const [diagnosticFilter,setDiagnosticFilter]=useState(false);
   const [activeSection, setActiveSection] = useState<AdminSection>("audit");
   const [userQuery, setUserQuery] = useState("");
   const [userRole, setUserRole] = useState("all");
@@ -224,7 +234,7 @@ export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
     setOverview(null);
     setDetail(null);
     setInviteOpen(false);
-    void loadOverview();
+    if(!monitorOpen)void loadOverview();
     return () => { sessionVersion.current += 1; request.current?.abort(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accessToken, apiClient]);
@@ -254,7 +264,7 @@ export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
     .filter(user => matchesQuery(user, userQuery.trim().toLowerCase()))
     .filter(user => userRole === "all" || user.role === userRole);
 
-  async function loadOverview(options: { auditSearch?: boolean; section?: AdminSection; cursor?: string | null; page?: number; useApplied?: boolean; reset?: boolean } = {}) {
+  async function loadOverview(options: { recordId?:string; auditSearch?: boolean; section?: AdminSection; cursor?: string | null; page?: number; useApplied?: boolean; reset?: boolean } = {}) {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
@@ -275,6 +285,7 @@ export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
         if ((section === "sends" || section === "documents") && statuses.includes(statusFilter)) params.set("status", statusFilter);
       }
     }
+    if(options.recordId)params.set("q",options.recordId);
     if (options.cursor) params.set("cursor", options.cursor);
     if (options.auditSearch) params.set("audit", "search");
     setBusy(true); setError(null);
@@ -330,8 +341,20 @@ export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
     } finally { if (version === sessionVersion.current) setBusy(false); }
   }
 
+  function goToRecord(section:Source,id:string) {
+    setMonitorOpen(false);setActiveSection(section);setPage(0);setDetail(null);setOverview(null);
+    setQuery(id);setActorFilter("all");setActionFilter("all");setRange("all");setStatusFilter("all");setDiagnosticFilter(true);
+    void loadOverview({section,recordId:id,reset:true});
+    window.requestAnimationFrame(()=>document.querySelector(".admin-workspace nav")?.scrollIntoView({block:"nearest"}));
+  }
+
   function changeSection(section: AdminSection) {
     setActiveSection(section); setPage(0); setDetail(null); setOverview(null);
+    setMonitorOpen(false);
+    if(diagnosticFilter){
+      setDiagnosticFilter(false);setQuery("");setStatusFilter("all");setActionFilter("all");setActorFilter("all");setRange("all");
+      void loadOverview({section,reset:true});return;
+    }
     const statuses = section === "documents" ? ["all", "success", "failed", "unavailable", "not_requested"] : ["all", "success", "failed", "dry_run", "pending"];
     if (!statuses.includes(statusFilter)) setStatusFilter("all");
     void loadOverview({ section });
@@ -342,6 +365,7 @@ export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
   }
 
   function resetFilters() {
+    setDiagnosticFilter(false);
     setQuery(""); setActionFilter("all"); setActorFilter("all"); setRange("all"); setStatusFilter("all");
     setUserQuery(""); setUserRole("all"); setPage(0);
     void loadOverview({ reset: true });
@@ -365,11 +389,16 @@ export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
     <section className="admin-workspace space-y-5" aria-label="관리자 운영 기록">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b">
         <nav aria-label="관리자 하위 화면" className="-mb-px flex flex-wrap gap-1 sm:gap-3">
-          {(Object.keys(sectionNames) as AdminSection[]).map(section => <button key={section} type="button" aria-current={activeSection === section ? "page" : undefined} disabled={busy} onClick={() => changeSection(section)} className={`min-h-11 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors ${activeSection === section ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}>{sectionNames[section]}</button>)}
+          <button type="button" disabled={busy} aria-current={monitorOpen?"page":undefined} onClick={()=>{setMonitorOpen(true);setDetail(null);setError(null);setNotice(null)}}
+            className={"min-h-11 border-b-2 px-3 py-2.5 "+(monitorOpen?"border-primary text-primary":"border-transparent text-muted-foreground")}>모니터링</button>
+          {(Object.keys(sectionNames) as AdminSection[]).map(section => <button key={section} type="button" aria-current={!monitorOpen && activeSection === section ? "page" : undefined} disabled={busy} onClick={() => changeSection(section)} className={`min-h-11 border-b-2 px-3 py-2.5 text-sm font-medium transition-colors ${!monitorOpen && activeSection === section ? "border-primary text-primary" : "border-transparent text-muted-foreground hover:text-foreground"}`}>{sectionNames[section]}</button>)}
         </nav>
-        <Button type="button" variant="ghost" className="min-h-10" onClick={() => void loadOverview()} disabled={busy}><RefreshCw className={busy ? "animate-spin" : ""} aria-hidden />새로고침</Button>
+        {!monitorOpen && <Button type="button" variant="ghost" className="min-h-10" onClick={() => void loadOverview()} disabled={busy}><RefreshCw className={busy ? "animate-spin" : ""} aria-hidden />새로고침</Button>}
       </div>
 
+      <AdminMonitor userId={userId} active={monitorOpen} key={accessToken} accessToken={accessToken} apiClient={apiClient} probe={probe} onRecord={goToRecord}/>
+      {!monitorOpen && <>
+      {diagnosticFilter && <div className="mon-record-note"><span>장애 진단에서 선택한 기록입니다.</span><Button type="button" variant="outline" onClick={()=>setMonitorOpen(true)}>모니터링으로 돌아가기</Button></div>}
       <div>
         <div className="admin-metrics">
           {summaryItems.map(item => <div key={item.label} className="px-4 py-3"><p className="text-xs text-muted-foreground">{item.label}</p><p className={`mt-1 text-xl font-semibold tabular-nums ${item.danger ? "text-destructive" : ""}`}>{overview ? item.value?.toLocaleString() ?? "—" : "—"}<span className="ml-1 text-xs font-normal text-muted-foreground">건</span></p></div>)}
@@ -414,10 +443,11 @@ export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
         {detail && <DetailContent detail={detail} onCopy={async value => { try { await navigator.clipboard.writeText(value); setNotice("진단 ID를 복사했습니다."); } catch { setNotice("복사하지 못했습니다. 상세 화면의 ID를 직접 선택해 복사하세요."); } }} />}
       </DetailDrawer>
       </div>
+      </>}
 
       <details className="admin-connections rounded-lg border bg-card" open>
         <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 px-4 py-2 text-sm font-medium"><ShieldCheck className="size-4 text-primary" aria-hidden />업무 시스템 연결<ChevronDown className="ml-auto size-4 text-muted-foreground" aria-hidden /></summary>
-        <div className="border-t [&_section]:rounded-none [&_section]:border-0 [&_section]:p-4 [&_h3]:text-sm [&_p]:text-xs"><ZendeskConnectionPanel key={accessToken} accessToken={accessToken} apiClient={apiClient} /></div>
+        <div className="border-t [&_section]:rounded-none [&_section]:border-0 [&_section]:p-4 [&_h3]:text-sm [&_p]:text-xs"><ZendeskConnectionPanel onProbe={setProbe} key={accessToken} accessToken={accessToken} apiClient={apiClient} /></div>
       </details>
 
       <AdminDrawer open={inviteOpen} onOpenChange={open => { if (!busy) setInviteOpen(open); }} title="팀원 초대" description="초대 이메일과 부여할 역할을 확인하세요. 초대받은 팀원이 직접 비밀번호를 설정합니다.">

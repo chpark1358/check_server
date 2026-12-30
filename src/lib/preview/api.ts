@@ -4,6 +4,7 @@ import type { Session } from "@supabase/supabase-js";
 import type { CheckResult } from "@/components/check-flow/check-flow-panel";
 import { parseCcEmails } from "@/lib/cc-recipients";
 import { previewScheduleOverview } from "@/lib/preview/schedules";
+import { sampleMonitor } from "@/lib/preview/monitor";
 
 export type PreviewApi = (path: string, init?: RequestInit) => Promise<unknown>;
 
@@ -39,7 +40,7 @@ export function previewCheckResult(serial = "LO00001001"): CheckResult {
     system: {
       osInfo: "Linux (가상 데이터)", serverModel: "VM", cpuUsagePercent: 24, memTotalGb: 16,
       memUsagePercent: 58, load1: .12, load5: .18, load15: .21,
-      checkTime: "2026-10-15T09:00:00+09:00", lastReboot: "2026-10-01",
+      checkTime: new Date(Date.now() - 3600000).toISOString(), lastReboot: "2026-10-01",
     },
     disks: {
       root: { mount: "/", size: "100G", used: "42G", usedPercent: 42 },
@@ -61,6 +62,22 @@ export function previewCheckResult(serial = "LO00001001"): CheckResult {
     result.quality = { version: 1, missingFields: ["system.cpuUsagePercent", "flags.agent", "versions.agentMac"], invalidFields: ["disks.storage.usedPercent"] };
     result.warnings = ["가상 검증 시나리오: CPU·Agent 미수집, 스토리지 사용률 형식 오류"];
   }
+  result.retrievedAt = new Date().toISOString();
+  switch (serial.replace(/\D/g, "")) {
+    case "00009001": result.flags.agent = false; break;
+    case "00009002": result.disks.home.usedPercent = 91; break;
+    case "00009003": result.license.unverified = 1; break;
+    case "00009004": result.system.checkTime = new Date(Date.now() - 2 * DAY).toISOString(); break;
+    case "00009005": result.companyName = "예시 고객 · 명칭 재확인"; break;
+  }
+  // Self-contained examples for the preview workspace. Never use real history here.
+  result.previous = serial.endsWith("9004") ? {status:"first"} : {
+    status:"ready",
+    snapshot:{at:new Date(Date.now() - 7*DAY).toISOString(),values:{
+      cpu:19, memory:63, root:42, home:53, storage:62, unverified:0, agent:true,
+      web:true, httpd:true, mysqld:true, ntp:true, iptables:true, backup:true,
+    }},
+  };
   return result;
 }
 
@@ -77,6 +94,7 @@ const allowedMethods: Record<string, string[]> = {
   "/api/zendesk/uploads/generated": ["POST"], "/api/zendesk/uploads": ["POST"],
   "/api/zendesk/tickets": ["POST"], "/api/zendesk/tickets/preview": ["POST"],
   "/api/admin/overview": ["GET"],
+  "/api/admin/monitor": ["GET"],
   "/api/zendesk/connection": ["GET", "POST"],
 };
 
@@ -295,7 +313,15 @@ export function createPreviewApi(): PreviewApi {
         to = kstDate(now);
         from = kstDate(Date.parse(to + "T00:00:00+09:00") - (days - 1) * DAY);
       }
-      let items = history.filter(x =>
+      const selectedSerial = u.searchParams.get("customerSerial")?.toUpperCase();
+      const relatedHistory = selectedSerial ? history.map((item,i)=>{
+        const c=customers[Math.floor(i/3)%customers.length];
+        const doc=documents.find(d=>d.serial===c.serial && !!d.pdf);
+        return {...item,companyName:c.companyName,serial:c.serial,
+          ...(item.type==="document" && doc ? {documentId:doc.id,pdfStatus:"success",expiresAt:doc.expiresAt,engineerName:doc.engineerName}:{}),
+          ...(item.type==="mail"?{ccEmails:["review@example.invalid"],ccEvidence:"recorded"}:{})};
+      }).filter(item=>item.serial===selectedSerial) : history;
+      let items = relatedHistory.filter(x =>
         (type === "all" || x.type === type) && (status === "all" || x.status === status) &&
         (x.companyName + " " + x.serial + " " + x.title).toLowerCase().includes(q) &&
         (!from || Date.parse(x.createdAt) >= Date.parse(from + "T00:00:00+09:00")) &&
@@ -308,6 +334,9 @@ export function createPreviewApi(): PreviewApi {
         items: items.slice(offset, offset + limit), hasMore: offset + limit < total,
         nextCursor: offset + limit < total ? String(offset + limit) : null,
         appliedFilters: { range, from, to, type, status, q, sort, limit, timezone: "Asia/Seoul", asOf: new Date(now).toISOString() },
+        ...(selectedSerial ? {customer:{serial:selectedSerial,companyName:items[0]?.companyName??"",
+          lastCheck:items.find(x=>x.type==="check")?.createdAt??null,lastDocument:items.find(x=>x.type==="document")?.createdAt??null,
+          lastTicket:null,ticketLookupFailed:false,lastEngineer:items.length?"예시 점검자":null,related:{state:"available",contact:selectedSerial===first.serial?{requester:first.requester.email,cc:"cc.review@example.invalid"}:undefined,items:items.length?[{id:"unconfirmed",status:"dry_run",createdAt:items[0].createdAt,title:"가상 조직의 시리얼 미확인 요청",ticketId:null}]:[]}}} : {}),
         summary: u.searchParams.get("includeSummary") === "false" ? null : {
           checks: items.filter(x => x.type === "check").length, documents: items.filter(x => x.type === "document").length,
           mails: items.filter(x => x.type === "mail").length, failures: items.filter(x => x.status === "failed").length,
@@ -332,12 +361,37 @@ export function createPreviewApi(): PreviewApi {
     }
     if (u.pathname === "/api/zendesk/uploads/generated") {
       const types = Array.isArray(body.types) ? body.types.filter(type => type === "pdf" || type === "docx") : ["pdf"];
-      const uploads = types.map(type => ({ token: "preview-upload-" + type, fileName: "가상_정기점검." + type, type, size: 70200, dryRun: true }));
+      const original = documents.find(doc => doc.id === body.documentId);
+      const uploads = types.map(type => {
+        const file = type === "pdf" ? original?.pdf : original?.docx;
+        return { token: "preview-upload-" + type, fileName: file?.fileName ?? "가상_정기점검." + type, type, size: file?.size ?? 70200, dryRun: true };
+      });
       return wrap({ documentId: body.documentId ?? null, uploads, uploadTokens: uploads.map(upload => upload.token) });
     }
-    if (u.pathname === "/api/zendesk/uploads") return wrap({ uploadTokens: [], uploads: [] });
+    if (u.pathname === "/api/zendesk/uploads") {
+      const files = typeof FormData !== "undefined" && init.body instanceof FormData ? init.body.getAll("files") : [];
+      const uploads = files.flatMap((file,index) => typeof file === "string" ? [] : [{
+        token:"preview-local-" + index, fileName:file.name, size:file.size, dryRun:true,
+      }]);
+      return wrap({ uploadTokens:uploads.map(file => file.token), uploads });
+    }
     if (u.pathname === "/api/zendesk/tickets") return wrap({ dryRun: true, duplicate: false, ticketId: null, ticketUrl: null, autoSolveStatus: "not_requested", autoSolveError: null, ccEmails: parseCcEmails(body.ccEmails, stringValue(body.requesterEmail)), ccEvidence: "recorded", previewPayload: previewTicket(body) });
     if (u.pathname === "/api/zendesk/tickets/preview") return wrap({ preview: { dryRunOnly: true, ticket: previewTicket(body) } });
+    if (u.pathname==="/api/admin/monitor"){
+      const days=u.searchParams.get("days")??"1";
+      if(!["1","7","30"].includes(days))throw new Error("기간을 확인하세요.");
+      return wrap({monitor:sampleMonitor(days as "1"|"7"|"30",now).monitor});
+    }
+    if(u.pathname==="/api/admin/overview" && /^00000000-1234-4000-8000-\d{12}$/.test(u.searchParams.get("q")??"")){
+      const id=u.searchParams.get("q");
+      const demo=sampleMonitor("30",now);
+      const select=<T extends {id:string}>(list:T[])=>list.filter(row=>row.id===id);
+      return wrap({summary:{auditEvents24h:17,documents24h:5,ticketSends24h:2,failedTicketSends:0,pendingInvites:0},users:[],
+        auditLogs:select(demo.audit).map(row=>({id:row.id,action:row.action,createdAt:row.created_at,metadata:{errorCode:row.code},targetType:"solution_serial"})),
+        documents:select(demo.docs).map(row=>({id:row.id,createdAt:row.created_at,companyName:"예시 조직",serial:"LO00001001",pdfStatus:row.pdf_status,expiresAt:new Date(Date.parse(row.created_at)+30*DAY).toISOString()})),
+        ticketSends:select(demo.sends).map(row=>({id:row.id,createdAt:row.created_at,subject:"가상 진단 요청",status:row.status,attachmentCount:1,autoSolved:false})),
+      });
+    }
     if (u.pathname === "/api/admin/overview") return wrap({
       summary: { auditEvents24h: 3, documents24h: 2, ticketSends24h: 1, failedTicketSends: 1, pendingInvites: 0 },
       users: [{ id: "preview", email: "operator@demo.example", displayName: "예시 운영자", role: "admin", createdAt: new Date(now).toISOString(), updatedAt: null, invitedAt: null, emailConfirmedAt: new Date(now).toISOString(), lastSignInAt: new Date(now).toISOString() }],

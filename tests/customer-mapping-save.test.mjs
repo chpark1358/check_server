@@ -449,8 +449,11 @@ test("editing a company fallback leaves all serial-specific rows intact", async 
   assert.deepEqual(Array.from(edited, (mapping) => mapping.id), ["replacement", "serial", "different"]);
 });
 
-test("a different serial is never matched as a company-wide fallback", () => {
+test("automatic assignment requires one exact serial, never a company fallback or ambiguous match", () => {
   const find = loadHandler("findBatchMapping", { customerMappingSerialKey: mappingSerialKey });
-  assert.equal(find([row("specific", "LO11111")], "LO22222", "테스트 고객"), null);
-  assert.equal(find([row("specific", "LO11111"), row("fallback", "")], "LO22222", "테스트 고객").id, "fallback");
+  const a = row("specific", "LO11111");
+  assert.equal(find([a], "LO22222", "테스트 고객"), null);
+  assert.equal(find([a, row("fallback", "")], "LO22222", "테스트 고객"), null);
+  assert.equal(find([a], "11111", "다른 표기"), a);
+  assert.equal(find([a, row("other","11111")], "LO11111", "테스트 고객"), null);
 });

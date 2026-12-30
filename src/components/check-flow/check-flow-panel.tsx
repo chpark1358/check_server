@@ -11,9 +11,14 @@ import type { PreviewApi } from "@/lib/preview/api";
 import { clearCrmSession, readCrmPreferences, readCrmSession, writeCrmPreferences, writeCrmSession } from "@/lib/browser/crm-storage";
 import { observeCrmSession } from "@/lib/browser/crm-session-observer";
 import { checkFieldIssue, diskUsageTone, isCheckFieldUnknown, readCheckBoolean, CHECK_FIELD_LABELS, type CheckFieldKey, type CheckResultQuality } from "@/lib/check-result-quality";
-import { checkFieldIssueLabel, collectedNumberText, collectedServiceText, getUnknownCheckFields } from "@/lib/check-result-presentation";
+import { collectionEpoch, getBatchCheckReviewReasons, checkFieldIssueLabel, collectedNumberText, collectedServiceText, getUnknownCheckFields } from "@/lib/check-result-presentation";
+import type { Previous } from "@/lib/check-comparison";
+import { CheckBrief } from "./check-brief";
 
 export type CheckResult = {
+  retrievedAt?: string;
+  restoredAt?: string;
+  previous?: Previous;
   companyId: string;
   companyName: string;
   serial: string;
@@ -360,7 +365,7 @@ export function CheckFlowPanel({ userId, accessToken, onResult, apiClient, previ
   );
 }
 
-export function ResultSummary({ result, documentFlags }: { result: CheckResult; documentFlags?: Partial<Record<string, boolean>> }) {
+export function ResultSummary({ result, documentFlags, onCustomer, onCompare }: { result: CheckResult; onCustomer?:()=>void; onCompare?:()=>void; documentFlags?: Partial<Record<string, boolean>> }) {
   const [serviceFilter, setServiceFilter] = useState<"all" | "attention">("all");
   const rawRows = buildRawRows(result);
   const logData = parseRawLogData(result.raw.logData);
@@ -372,7 +377,8 @@ export function ResultSummary({ result, documentFlags }: { result: CheckResult; 
   const diskNames = ["root", "home", "storage"] as const;
   const collectedDisks = disks.filter((_, index) => !isCheckFieldUnknown(result, `disks.${diskNames[index]}.usedPercent`));
   const maxDiskUsage = collectedDisks.length ? Math.max(...collectedDisks.map((disk) => disk.usedPercent)) : null;
-  const severity = getResultSeverity(result, failedServices.length, maxDiskUsage, unknownFields.length);
+  const reviewReasons = getBatchCheckReviewReasons(result);
+  const severity = getResultSeverity(result, failedServices.length, maxDiskUsage, reviewReasons);
   const licenseComplete = !isCheckFieldUnknown(result, "license.total") && !isCheckFieldUnknown(result, "license.used");
   const licenseUsagePercent = licenseComplete && result.license.total > 0 ? Math.round((result.license.used / result.license.total) * 100) : null;
   const monthlyReportRaw = pickReportStatusValue(result.raw.monthlyReportStatus, logData.monthlyReportStatus, logData.checkMonthlyReportExist);
@@ -382,13 +388,6 @@ export function ResultSummary({ result, documentFlags }: { result: CheckResult; 
   const collectionTime = result.system.checkTime || formatRawValue(result.raw.dateOfEntry ?? logData.time);
   const collectionTimeLabel = formatCollectionTime(collectionTime);
   const visibleServices = Object.entries(result.flags).filter(([key, ok]) => serviceFilter === "all" || (key !== "mail" && (!ok || isCheckFieldUnknown(result, `flags.${key}` as CheckFieldKey))));
-  const resourceConcerns = [
-    !isCheckFieldUnknown(result, "system.cpuUsagePercent") && result.system.cpuUsagePercent >= 75 ? `CPU ${result.system.cpuUsagePercent}%` : null,
-    !isCheckFieldUnknown(result, "system.memUsagePercent") && result.system.memUsagePercent >= 75 ? `메모리 ${result.system.memUsagePercent}%` : null,
-    maxDiskUsage !== null && diskUsageTone(maxDiskUsage) !== "neutral" ? `디스크 최대 ${maxDiskUsage}% · 문서 기준 80% 미만` : null,
-    !isCheckFieldUnknown(result, "license.unverified") && result.license.unverified > 0 ? `미인증 라이선스 ${result.license.unverified}` : null,
-  ].filter(Boolean);
-  const hasConcerns = failedServices.length > 0 || result.warnings.length > 0 || resourceConcerns.length > 0 || unknownFields.length > 0;
 
   return (
     <section className="check-result min-w-0 overflow-hidden rounded-lg border bg-card" aria-label="점검 수집 결과">
@@ -409,18 +408,14 @@ export function ResultSummary({ result, documentFlags }: { result: CheckResult; 
           </div>
           <div className="flex flex-col items-start gap-1.5 sm:items-end">
             <span className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium ${isCheckFieldUnknown(result, "system.checkTime") ? "bg-muted text-muted-foreground" : "bg-primary/8 text-primary"}`}><Clock3 className="size-3.5" aria-hidden="true" />{checkFieldIssueLabel(result, "system.checkTime") ? `수집 시각 ${checkFieldIssueLabel(result, "system.checkTime")}` : collectionTimeLabel ? `수집 ${collectionTimeLabel} KST` : "수집 시각 확인 필요"}</span>
-            <span className="text-xs text-muted-foreground">조회 완료 · 수집된 결과 기준</span>
+            <span className="text-xs text-muted-foreground">{result.retrievedAt ? `조회 ${formatCollectionTime(result.retrievedAt)} KST` : "조회 완료 · 수집된 결과 기준"}</span>
           </div>
         </div>
       </header>
       <div className="result-body">
-        {hasConcerns && <div role="status" className="check-alert">
-          <AlertCircle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+        <CheckBrief key={result.serial + result.system.checkTime + (result.retrievedAt || "")} result={result} flagged={reviewReasons.length > 0} onCustomer={onCustomer} onCompare={onCompare} />
+        {Boolean(unknownFields.length || result.warnings.length) && <div className="mx-5 my-2 text-sm">
           <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <strong className="font-medium">확인할 항목이 있습니다</strong>
-            </div>
-            <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{[failedServices.length ? `서비스 이상 ${failedServices.length}건` : null, ...resourceConcerns, unknownFields.length ? `미수집·확인불가 ${unknownFields.length}항목` : null, result.warnings.length ? `수집 경고 ${result.warnings.length}건` : null].filter(Boolean).join(" · ")}</p>
             {unknownFields.length ? <details className="mt-2 text-xs leading-relaxed"><summary className="cursor-pointer font-medium">수집 확인이 필요한 항목</summary><p className="mt-1 text-muted-foreground">값이 없거나 해석할 수 없어 정상·이상을 판단하지 않았습니다. 수집 원본을 확인하세요.</p><ul className="mt-1 list-disc space-y-0.5 pl-4">{unknownFields.map(key => <li key={key}>{CHECK_FIELD_LABELS[key]} · {checkFieldIssueLabel(result, key)}</li>)}</ul></details> : null}
             {result.warnings.length ? <ul className="mt-2 list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground">{result.warnings.map((warning, index) => <li key={index}>{warning}</li>)}</ul> : null}
           </div>
@@ -659,15 +654,9 @@ function formatRawValue(value: unknown) {
 }
 
 function formatCollectionTime(value: string) {
-  const text = value.trim();
-  if (!text || text === "-") {
-    return "";
-  }
-  const normalized = text.includes("T") ? text : text.replace(" ", "T");
-  const date = new Date(normalized);
-  if (Number.isNaN(date.getTime())) {
-    return text;
-  }
+  const epoch = collectionEpoch(value);
+  if (epoch === null) return "";
+  const date = new Date(epoch);
   return new Intl.DateTimeFormat("ko-KR", {
     timeZone: "Asia/Seoul",
     year: "numeric",
@@ -684,7 +673,8 @@ function formatRemaining(seconds: number): string {
   return `${mm}:${ss}`;
 }
 
-function getResultSeverity(result: CheckResult, failedServices: number, maxDiskUsage: number | null, unknownFields: number) {
+function getResultSeverity(result: CheckResult, failedServices: number, maxDiskUsage: number | null, reasons: string[]) {
+  if (!reasons.length) return { label: "정상", variant: "outline" as const, className: "border-emerald-200 bg-emerald-50 text-emerald-700 dark:bg-emerald-500/10 dark:text-emerald-300" };
   if (
     failedServices > 0 ||
     result.warnings.length > 0 ||
@@ -692,28 +682,10 @@ function getResultSeverity(result: CheckResult, failedServices: number, maxDiskU
     (!isCheckFieldUnknown(result, "system.memUsagePercent") && result.system.memUsagePercent >= 90) ||
     diskUsageTone(maxDiskUsage) === "danger"
   ) {
-    return { label: "확인 필요", variant: "destructive" as const, className: undefined };
+    return { label: "검토 필요", variant: "destructive" as const, className: undefined };
   }
-  if (
-    unknownFields > 0 ||
-    (!isCheckFieldUnknown(result, "license.unverified") && result.license.unverified > 0) ||
-    (!isCheckFieldUnknown(result, "system.cpuUsagePercent") && result.system.cpuUsagePercent >= 75) ||
-    (!isCheckFieldUnknown(result, "system.memUsagePercent") && result.system.memUsagePercent >= 75) ||
-    diskUsageTone(maxDiskUsage) === "warning"
-  ) {
-    return {
-      label: unknownFields > 0 ? "수집 확인 필요" : "주의",
-      variant: "outline" as const,
-      className:
-        "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300",
-    };
-  }
-  return {
-    label: "정상",
-    variant: "outline" as const,
-    className:
-      "border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300",
-  };
+  return { label: "검토 필요", variant: "outline" as const,
+    className: "border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300" };
 }
 
 function usageTone(percent: number): "neutral" | "warning" | "danger" {

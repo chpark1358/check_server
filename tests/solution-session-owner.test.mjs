@@ -9,15 +9,15 @@ const ts = createRequire(import.meta.url)("typescript");
 class ApiError extends Error {
   constructor(status, code, message) { super(message); this.status = status; this.code = code; }
 }
-function loadTs(file, imports) {
+function loadTs(file, imports, configured = true) {
   const source = readFileSync(new URL(file, import.meta.url), "utf8");
   const compiled = ts.transpileModule(source, { compilerOptions: {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
   } }).outputText;
   const exports = {};
   vm.runInNewContext(compiled, {
-    exports, Buffer, Date,
-    process: { env: { NODE_ENV: "production", SUPABASE_SERVICE_ROLE_KEY: "test-secret-not-a-real-service-key" } },
+    exports, Buffer, Date, Headers,
+    process: { env: { NODE_ENV: "production", SOLUTION_API_BASE_URL: configured ? "https://example.invalid" : "", SUPABASE_SERVICE_ROLE_KEY: "test-secret-not-a-real-service-key" } },
     require(name) { assert.ok(Object.hasOwn(imports, name), "Unexpected dependency: " + name); return imports[name]; },
     fetch() { throw new Error("Network is forbidden in session tests"); },
   });
@@ -127,7 +127,38 @@ test("checkup rejects another app user's CRM cookies before calling upstream", a
     "@/lib/server/rate-limit": { enforceRateLimit: async () => {} },
     "@/lib/server/solution-auth": auth,
     "@/lib/server/solution-checkup": { fetchCheckup: async () => { fetches++; throw new Error("Must not fetch"); } },
+    "@/lib/server/inspection-history": { inspectionHistory: async () => assert.fail("must not read history before authorization") },
   });
   assert.equal((await route.POST(request(session()))).code, "SOLUTION_SESSION_MISMATCH");
   assert.equal(fetches, 0);
+});
+
+function probeRoute(configured = true) {
+  const route=loadTs("../src/app/api/solution/session/route.ts", {
+    "@/lib/server/api": {
+      ApiError, requireRole: async (_req,_id,minimum)=>{assert.equal(minimum,"admin");return {user:{id:"user-a"}};},
+      withApiHandler:(req,handler)=>handler("request-id"),
+      apiOk:(_id,payload)=>({payload,headers:new Headers()}),
+    },
+    "@/lib/server/solution-auth": auth,
+  }, configured);
+  return cookies=>route.GET(request(cookies));
+}
+
+test("CRM probe verifies path-scoped session without returning credentials or calling CRM",async()=>{
+  const call=probeRoute();
+  const res=await call(session());
+  assert.deepEqual(Object.keys(res.payload),["status"]);
+  assert.equal(res.payload.status,"session");
+  assert.equal(res.headers.get("Cache-Control"),"private, no-store");
+  assert.ok(res.headers.get("Vary").includes("Cookie"));
+});
+
+test("CRM probe distinguishes expired, missing, mismatched and unconfigured sessions",async()=>{
+  const call=probeRoute();
+  for(const cookies of [new Map(),session(-1)]) assert.equal((await call(cookies)).payload.status,"sign-in");
+  const other=response();
+  auth.setSolutionSessionCookies(other,{token:"test-crm-token",tokenType:"Bearer",ttlSeconds:60,ownerId:"user-b"});
+  assert.equal((await call(other.stored)).payload.status,"sign-in");
+  assert.equal((await probeRoute(false)(session())).payload.status,"unset");
 });

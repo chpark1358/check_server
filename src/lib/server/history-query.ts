@@ -20,6 +20,7 @@ export type HistoryFilters = {
   type: HistoryType | "all";
   status: HistoryStatus;
   q: string;
+  customerSerial?: string;
   sort: HistorySort;
   limit: number;
   timezone: "Asia/Seoul";
@@ -129,6 +130,11 @@ export function parseHistoryQuery(
   const limit = Math.min(rawLimit, 200);
   const q = (params.get("q") ?? "").trim().toLowerCase();
   if (q.length > 200) invalid("HISTORY_QUERY_TOO_LONG", "검색어는 200자 이내로 입력하세요.");
+  const rawSerial = params.get("customerSerial");
+  if (rawSerial !== null && !/^(?:LO)?\d{4,32}$/i.test(rawSerial.trim())) {
+    invalid("INVALID_CUSTOMER_SERIAL","LO와 숫자 또는 숫자 4~32자리로 시리얼을 입력하세요.");
+  }
+  const customerSerial = rawSerial ? "LO" + rawSerial.trim().replace(/^LO/i,"") : undefined;
   const requestedFrom = params.get("from");
   const requestedTo = params.get("to");
   if (range !== "custom" && (requestedFrom !== null || requestedTo !== null)) {
@@ -139,7 +145,7 @@ export function parseHistoryQuery(
   }
 
   const fingerprint = createHash("sha256").update(JSON.stringify({
-    ownerId, range, from: requestedFrom, to: requestedTo, type, status, q, sort, limit,
+    ownerId, customerSerial, range, from: requestedFrom, to: requestedTo, type, status, q, sort, limit,
   })).digest("hex");
   const rawCursor = params.get("cursor");
   const payload = rawCursor ? decodeCursor(rawCursor, signingKey) : null;
@@ -175,7 +181,7 @@ export function parseHistoryQuery(
     }
   }
   return {
-    filters: { range, from, to, type, status, q, sort, limit, timezone: "Asia/Seoul", asOf },
+    filters: { range, from, to, type, status, q, customerSerial, sort, limit, timezone: "Asia/Seoul", asOf },
     fromInclusive, toExclusive, includeSummary: summaryValue === "true",
     fingerprint, cursor: payload?.position ?? null,
   };
@@ -216,11 +222,28 @@ function quoteFilter(value: string) {
   return '"' + value.replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"';
 }
 
+// Only an explicit structured request key is serial evidence for mail.
+export function historyMailSerial(key?: string | null) {
+  const match = /^(?:batch:(?:real|dry-run):(LO\d{4,32}):[a-zA-Z0-9]{1,12}:[a-z0-9]+|single:(LO\d{4,32}):[0-9a-f-]{36})$/.exec(key || "");
+  return match ? match[1] || match[2] : null;
+}
+
+function exactCustomer(source:HistoryType,serial:string) {
+  if (source==="mail") {
+    const pattern = "^(batch:(real|dry-run):"+serial+":[a-zA-Z0-9]{1,12}:[a-z0-9]+|single:"+serial+":[0-9a-f-]{36})$";
+    return "idempotency_key.match."+quoteFilter(pattern);
+  }
+  const raw=serial.slice(2);
+  const serialFilter="serial.ilike."+serial+",serial.eq."+raw;
+  return "or("+serialFilter+(source==="check"?",and(serial.is.null,or(target_id.ilike."+serial+",target_id.eq."+raw+"))":"")+")";
+}
+
 // One .or() call combines text and keyset predicates. Each table has a constant
 // type, so the type tie-break decides whether equal timestamps are included,
 // excluded, or compared by UUID.
 export function historyFilterExpression(source: HistoryType, query: HistoryQuery, countOnly = false) {
   const expressions: string[] = [];
+  if(query.filters.customerSerial) expressions.push(exactCustomer(source,query.filters.customerSerial));
   const search = query.filters.q.replace(/[%,]/g, " ").trim();
   if (search) {
     const pattern = quoteFilter("%" + search + "%");

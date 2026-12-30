@@ -27,6 +27,7 @@ export async function writeAuditLog(
     metadata: sanitizeErrorMetadata({
       actorEmail: actor.email,
       ...metadata,
+      ...(typeof metadata.durationMs==="number" ? {measurementScope:process.env.VERCEL_ENV ?? "development"} : {}),
     }),
   });
 

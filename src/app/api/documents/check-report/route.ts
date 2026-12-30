@@ -124,6 +124,7 @@ export function POST(request: NextRequest) {
     let storedPdfStatus: "success" | "failed" | "unavailable" | "not_requested" = "not_requested";
     let pdfErrorSummary: string | null = null;
 
+    const conversionStart=Date.now();
     if (includePdf) {
       try {
         pdfFileName = buildDocumentDisplayFileName(context.companyName, generatedAt, "pdf");
@@ -148,6 +149,7 @@ export function POST(request: NextRequest) {
     } else {
       storedPdfStatus = "not_requested";
     }
+    const conversionMs=includePdf ? Math.max(0,Date.now()-conversionStart) : null;
 
     const documentId = crypto.randomUUID();
     const docxStorageKey = buildDocumentStorageKey(auth.user.id, documentId, "docx");
@@ -179,6 +181,8 @@ export function POST(request: NextRequest) {
       companyName: context.companyName,
       serial: context.serial,
       pdfStatus: storedPdfStatus,
+      durationMs:conversionMs,
+      errorCode:pdfStatus.ok?null:pdfStatus.code,
       missingFieldCount: context.quality.missingFields.length,
       invalidFieldCount: context.quality.invalidFields.length,
       manualFlagKeys: context.manualFlagKeys,
@@ -191,14 +195,14 @@ export function POST(request: NextRequest) {
       createdAt: inserted.created_at,
       expiresAt: inserted.expires_at,
       docx: {
-        fileName: docxFileName,
+        fileName: buildDocumentDisplayFileName(context.companyName, inserted.created_at, "docx"),
         size: docxBuffer.byteLength,
         downloadUrl: docxDownloadUrl,
       },
       pdf:
         pdfBuffer && pdfFileName && pdfDownloadUrl
           ? {
-              fileName: pdfFileName,
+              fileName: buildDocumentDisplayFileName(context.companyName, inserted.created_at, "pdf"),
               size: pdfBuffer.byteLength,
               downloadUrl: pdfDownloadUrl,
               status: "success",

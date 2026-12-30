@@ -52,7 +52,7 @@ test("serial mapping precedence does not leak a company fallback's CC to another
   const serial = mapping({ requesterEmail: "different@example.invalid" });
   const fallback = mapping({ id: "fallback", serial: "", ccEmails: "fallback@example.invalid" });
   assert.equal(helpers.findSingleRecipientMapping([serial, fallback], target), null);
-  assert.equal(helpers.findSingleRecipientMapping([fallback], target), fallback);
+  assert.equal(helpers.findSingleRecipientMapping([fallback], target), null);
 });
 
 test("mapping save normalizes only the submitted draft and does not mutate old malformed values", () => {

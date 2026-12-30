@@ -12,6 +12,7 @@ import { enforceRateLimit } from "@/lib/server/rate-limit";
 import { readSolutionSessionFromRequest } from "@/lib/server/solution-auth";
 import { fetchCheckup } from "@/lib/server/solution-checkup";
 import type { CheckResult } from "@/lib/server/check-result";
+import { inspectionHistory } from "@/lib/server/inspection-history";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -26,11 +27,13 @@ export function POST(request: NextRequest) {
     const { token, tokenType } = readSolutionSessionFromRequest(request, auth.user.id);
 
     let result: CheckResult;
+    const started=Date.now();
     try {
       ({ result } = await fetchCheckup(serial, token, tokenType));
     } catch (error) {
       await writeAuditLog(auth.supabase, auth.user, "solution.checkup_failed", "solution_serial", serial, {
         requestId,
+        durationMs:Math.max(0,Date.now()-started),
         serial,
         errorCode: error instanceof ApiError ? error.code : "SOLUTION_CHECKUP_FAILED",
         errorSummary: error instanceof Error ? error.message : String(error),
@@ -38,13 +41,17 @@ export function POST(request: NextRequest) {
       throw error;
     }
 
+    const retrievedAt = new Date().toISOString();
+    const { previous, audit } = await inspectionHistory(auth.supabase, auth.user.id, result, process.env.VERCEL_ENV ?? "development");
     await writeAuditLog(auth.supabase, auth.user, "solution.checkup", "solution_serial", result.serial || serial, {
       requestId,
+      durationMs:Math.max(0,Date.parse(retrievedAt)-started),
       companyId: result.companyId,
       companyName: result.companyName,
       warningsCount: result.warnings.length,
+      ...audit,
     });
 
-    return apiOk(requestId, { result });
+    return apiOk(requestId, { result: { ...result, retrievedAt, previous } });
   });
 }
