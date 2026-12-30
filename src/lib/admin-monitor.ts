@@ -35,6 +35,10 @@ export const diagnosticRules = {
   pdfTransfer:["PDF 파일 전송 오류","변환기 연결 또는 변환 파일 전송에 실패했습니다.","변환 서비스의 접근 상태와 저장소를 확인하세요. 원본 DOCX는 유지하세요."],
   conversion:["PDF 변환 실패","사용 가능한 PDF가 생성되지 않았습니다.","기존 DOCX를 확인한 뒤 문서함에서 PDF만 다시 시도하세요."],
   retry:["PDF 재시도 실패","재시도 실패가 기록됐습니다. 이후 성공했을 수 있습니다.","현재 문서 상태를 먼저 확인하세요. 완성된 PDF를 다시 만들 필요는 없습니다."],
+  credentials:["CRM 로그인 정보 불일치","기록 당시 아이디 또는 비밀번호를 확인하지 못했습니다.","아이디와 입력 언어를 확인하세요. 최근 로그인이 성공했다면 현재 장애와 구분하세요."],
+  restricted:["CRM 계정·권한 제한","로그인 계정이 제한되었거나 업무 조회 권한이 부족합니다.","계정 상태와 점검 조회 권한을 확인하세요. 같은 요청을 반복하지 마세요."],
+  upstream:["CRM 연결·서버 오류","연결 실패 또는 상위 서비스 오류가 기록됐습니다.","CRM 서비스와 네트워크 상태를 확인한 뒤 미완료 항목만 다시 조회하세요."],
+  loginLimit:["CRM 로그인 시도 제한","로그인 시도 횟수가 제한됐습니다.","로그인을 잠시 중지하고 제한이 풀린 뒤 다시 연결하세요."],
   auth:["CRM 인증 확인","CRM 인증 또는 세션 오류가 기록됐습니다.","계정 상태를 점검하고 점검 데이터 탭에서 CRM에 다시 연결하세요."],
   limit:["CRM 요청 제한","짧은 시간에 여러 조회가 발생했습니다.","잠시 기다린 뒤 미완료 항목만 조회하세요."],
   data:["점검 응답 확인","응답 데이터가 잘못됐거나 시리얼을 확인하지 못했습니다.","시리얼을 확인하고 CRM에서 해당 서버의 수집 결과를 대조하세요."],
@@ -53,6 +57,19 @@ function timing(values:number[]){
   values.sort((a,b)=>a-b);
   return {samples:values.length,average:Math.round(values.reduce((a,b)=>a+b,0)/values.length),
     p95:values[Math.ceil(values.length*.95)-1],max:values[values.length-1]};
+}
+function loginCause(code:string):Cause {
+  switch(code) {
+    case "SOLUTION_LOGIN_USER_NOT_FOUND":
+    case "SOLUTION_LOGIN_PASSWORD_INVALID":
+    case "SOLUTION_LOGIN_INVALID":return "credentials";
+    case "SOLUTION_LOGIN_ACCOUNT_RESTRICTED":
+    case "SOLUTION_LOGIN_FORBIDDEN":return "restricted";
+    case "SOLUTION_LOGIN_RATE_LIMITED":return "loginLimit";
+    case "SOLUTION_API_UNREACHABLE":
+    case "SOLUTION_LOGIN_UPSTREAM_FAILED":return "upstream";
+    default:return "auth";
+  }
 }
 function crmCause(code:string):Cause{
   if(/AUTH|LOGIN|SESSION|CREDENTIAL|FORBIDDEN/.test(code)) return "auth";
@@ -96,7 +113,7 @@ export function aggregateMonitor(input:SourceData,period:Period,now:number,envir
         break;
       case "solution.checkup_failed":
         metric="check";checks.failed++;b.checks++;record(crmCause(code),"audit",row);break;
-      case "solution.login_failed":checks.loginFailed++;record("auth","audit",row);break;
+      case "solution.login_failed":checks.loginFailed++;record(loginCause(code),"audit",row);break;
       case "document.check_report.generate":
         if(row.converted==="success"||row.converted==="failed")metric="pdf";
         if(row.converted==="failed" && row.target_id&&!pdfErrors.has(row.target_id))pdfErrors.set(row.target_id,code);

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import type { PreviewApi } from "@/lib/preview/api";
 import { diagnosticRules, type MonitorReport, type Period, type Source, type ZendeskProbe } from "@/lib/admin-monitor";
 
-type Props={accessToken:string;apiClient?:PreviewApi;probe:ZendeskProbe;onRecord:(source:Source,id:string)=>void};
+type Props={active:boolean;accessToken:string;apiClient?:PreviewApi;probe:ZendeskProbe;onRecord:(source:Source,id:string)=>void};
 const names:Record<Source,string>={audit:"감사 로그",documents:"문서 이력",sends:"발송 이력"};
 const windows:Record<Period,string>={"1":"24시간","7":"7일","30":"30일"};
 const sources:Source[]=["audit","documents","sends"];
@@ -16,7 +16,7 @@ const number=(n:number)=>n.toLocaleString("ko-KR");
 const topics={check:"CRM 조회",pdf:"PDF 변환",send:"실제 티켓 처리"};
 const modes=["check","pdf","send"] as const;
 
-export function AdminMonitor({accessToken,apiClient,probe,onRecord}:Props){
+export function AdminMonitor({active,accessToken,apiClient,probe,onRecord}:Props){
   const [days,setDays]=useState<Period>("1");
   const [auto,setAuto]=useState(false);
   const [reload,setReload]=useState(0);
@@ -29,6 +29,7 @@ export function AdminMonitor({accessToken,apiClient,probe,onRecord}:Props){
   const live=useRef(0);
   const refresh=()=>setReload(n=>n+1);
   useEffect(()=>{
+    if(!active)return;
     const controller=new AbortController(), version=++live.current;
     let disposed=false;
     const timer=window.setTimeout(()=>controller.abort(),18000);
@@ -58,12 +59,13 @@ export function AdminMonitor({accessToken,apiClient,probe,onRecord}:Props){
     };
     void run();
     return ()=>{disposed=true;clearTimeout(timer);controller.abort();};
-  },[days,reload,accessToken,apiClient]);
+  },[active,days,reload,accessToken,apiClient]);
   useEffect(()=>{
-    if(!auto || busy)return;
+    if(!active || !auto || busy)return;
     const timer=window.setInterval(()=>{if(document.visibilityState==="visible")refresh();},60000);
     return ()=>clearInterval(timer);
-  },[auto,busy]);
+  },[active,auto,busy]);
+  if(!active)return null;
   const report=data?.period===days?data:null;
   const groups=report?.groups.filter(g=>filter==="all"||g.latest.source===filter)??[];
   const summary=report && [

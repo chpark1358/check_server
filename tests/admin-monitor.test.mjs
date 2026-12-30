@@ -129,3 +129,13 @@ test("bounded scans include later rows and signal truncation above 2500",async()
  const huge=setup({rows:2501}),h=(await huge.run("30")).data.monitor;
  assert.equal(h.docs.failed,2500);assert.equal(h.docs.failureRate,null);assert.equal(h.coverage.documents.total,2501);assert.equal(h.partial,true);
 });
+test("CRM login errors preserve the cause category without exporting credential details",()=>{
+ const cases={SOLUTION_LOGIN_PASSWORD_INVALID:"credentials",SOLUTION_LOGIN_USER_NOT_FOUND:"credentials",
+ SOLUTION_LOGIN_ACCOUNT_RESTRICTED:"restricted",SOLUTION_LOGIN_RATE_LIMITED:"loginLimit",
+ SOLUTION_LOGIN_UPSTREAM_FAILED:"upstream",SOLUTION_API_UNREACHABLE:"upstream",PRIVATE_TEXT:"auth"};
+ for(const [code,cause] of Object.entries(cases)){
+   const r=report([{action:"solution.login_failed",code}]);
+   assert.equal(r.groups[0].latest.cause,cause);
+   assert.equal(r.checks.failed,0);assert.equal(r.checks.loginFailed,1);assert.ok(!JSON.stringify(r).includes(code));
+ }
+});

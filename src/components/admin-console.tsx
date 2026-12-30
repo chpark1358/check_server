@@ -395,7 +395,8 @@ export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
         {!monitorOpen && <Button type="button" variant="ghost" className="min-h-10" onClick={() => void loadOverview()} disabled={busy}><RefreshCw className={busy ? "animate-spin" : ""} aria-hidden />새로고침</Button>}
       </div>
 
-      {monitorOpen ? <AdminMonitor key={accessToken} accessToken={accessToken} apiClient={apiClient} probe={probe} onRecord={goToRecord}/> : <>
+      <AdminMonitor active={monitorOpen} key={accessToken} accessToken={accessToken} apiClient={apiClient} probe={probe} onRecord={goToRecord}/>
+      {!monitorOpen && <>
       {diagnosticFilter && <div className="mon-record-note"><span>장애 진단에서 선택한 기록입니다.</span><Button type="button" variant="outline" onClick={()=>setMonitorOpen(true)}>모니터링으로 돌아가기</Button></div>}
       <div>
         <div className="admin-metrics">
