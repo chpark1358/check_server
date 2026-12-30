@@ -50,6 +50,7 @@ function singleHarness(result = realResult, apiError = null) {
   const requests = [], notices = [];
   let nextKey = 0, context;
   context = handler("sendTicket", {
+    validateReviewBeforeSend: () => true, attachmentCount: 0, pendingGeneratedPdfCount: 0,
     busyLabel: null, targetVersion: { current: 1 }, recipientVersion: { current: 1 },
     session: { user: { id: "fixture-user" } }, latestCheckResult: null, generatedDocument: null, matchedSerial: null,
     idempotencyKey: "original-key", completedSendKey: null,
@@ -151,6 +152,7 @@ function batchHarness(results, rowCount = results.length) {
   let responseIndex = 0, notice = "";
   const requests = [], learned = [];
   const context = handler("sendBatchZendesk", {
+    busyLabel: null, validateReviewBeforeSend: () => true, validateDocument: noop, verifyUploads: noop,
     scopeVersion: { current: 1 }, batchSendMode: "real", canRealSend: true,
     resolveSafeSendMode: mode => mode, batchReadyForSend: rows,
     setIsBatchConfirmOpen: noop, setBatchSendMode: noop, setError: noop, setBatchProgress: noop,
@@ -249,5 +251,13 @@ test("post-send handler never relearns deleted or changed mappings after a succe
     await h.context.entry();
     assert.equal(h.rows[0].status, "sent", "Learning safeguards must not change ticket success");
     assert.equal(h.learned.length, variant === "unchanged" ? 1 : 0, variant);
+  }
+});
+
+test("single and batch handlers stop before any request if review expires or is incomplete",async()=>{
+  for(const h of [singleHarness(),batchHarness([realResult])]){
+    h.context.validateReviewBeforeSend=()=>false;
+    await h.context.entry();
+    assert.equal(h.requests.length,0);
   }
 });

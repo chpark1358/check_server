@@ -10,6 +10,7 @@ import { cacheCustomerMappingSnapshot, readCustomerMappingsSnapshot, saveCustome
 import { normalizeActiveEngineerName } from "@/lib/engineer-roster";
 import { isCheckFieldUnknown } from "@/lib/check-result-quality";
 import { collectedServiceText, getBatchCheckReviewReasons, resolveDefaultDocumentFlagOverride } from "@/lib/check-result-presentation";
+import { documentChanges, reviewComplete, reviewIdentity, reviewTarget, validateDocument, verifyUploads, type SendTarget, type ReviewedTarget, type SendReview } from "@/lib/send-review";
 import { AdminConsole } from "@/components/admin-console";
 import { PasswordSetupDialog } from "@/components/password-setup-dialog";
 import { CheckFlowPanel, ResultSummary } from "@/components/check-flow/check-flow-panel";
@@ -112,6 +113,7 @@ type DocumentFileMeta = {
 };
 
 type GeneratedDocument = {
+  changes?: string[];
   id: string;
   companyName: string;
   serial: string;
@@ -371,6 +373,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   const [sendRecipientSnapshot, setSendRecipientSnapshot] = useState<(SendRecipients & { key: string }) | null>(null);
   const [latestCheckResult, setLatestCheckResult] = useState<CheckResult | null>(preview ? previewCheckResult() : null);
   const [generatedDocument, setGeneratedDocument] = useState<GeneratedDocument | null>(null);
+  const [removedPdfId, setRemovedPdfId] = useState<string | null>(null);
   const [engineerSignatures, setEngineerSignatures] = useState<EngineerSignatureOption[]>([]);
   const [engineerName, setEngineerName] = useState("");
   const [engineerSignatureName, setEngineerSignatureName] = useState("");
@@ -400,6 +403,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   const [completedSendKey, setCompletedSendKey] = useState<string | null>(null);
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
   const [isBatchConfirmOpen, setIsBatchConfirmOpen] = useState(false);
+  const [finalReview, setFinalReview] = useState<SendReview | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [notice, setNotice] = useState<ReactNode | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -460,7 +464,8 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   const activeGeneratedAttachmentTokens = generatedAttachmentTokens.filter((item) => item.dryRun === selectedSendModeDryRun);
   const generatedPdfToken = activeGeneratedAttachmentTokens.find((item) => item.type === "pdf") ?? null;
   const generatedDocxToken = activeGeneratedAttachmentTokens.find((item) => item.type === "docx") ?? null;
-  const pendingGeneratedPdfCount = generatedDocument?.pdf && !generatedPdfToken ? 1 : 0;
+  const pdfRemoved = removedPdfId !== null && removedPdfId === generatedDocument?.id;
+  const pendingGeneratedPdfCount = generatedDocument?.pdf && !pdfRemoved && !generatedPdfToken ? 1 : 0;
   const attachmentCount = attachments.length + activeGeneratedAttachmentTokens.length + pendingGeneratedPdfCount;
   const canRealSend = sendMode === "real";
   const defaultSendModeLabel = formatSendModeLabel(resolveSafeSendMode(userPreferences.defaultSendMode, canRealSend));
@@ -519,6 +524,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     mailDrafts.current.clear();
     setDocumentOpinion(""); setDocumentLocked(false); setReviewPdf(null); setReviewBatch(false); setReviewLibraryItem(null);
     setLatestCheckResult(null); setGeneratedDocument(null); setGeneratedAttachmentTokens([]);
+    setRemovedPdfId(null);
     setSelectedOrg(null); setOrganizations([]); setUsers([]); setMatchedSerial(null);
     setRequesterEmail(""); setRequesterName(""); setCcOverride(null); setSendRecipientSnapshot(null); setAttachments([]);
     setBatchItems([]); setBatchMappings([]); setBatchSerialInput(""); setBatchProgress(null);
@@ -537,6 +543,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     setDocumentLibrarySummary(emptyDocumentLibrarySummary);
     appliedDocuments.current = { query: "", attached: "all", status: "all", expiry: "all", range: "all" };
     setIsConfirmOpen(false); setIsBatchConfirmOpen(false); setAttachmentError(null);
+    setFinalReview(null);
     setSubject(buildMailSubject("")); setBody(buildMailBody("담당자"));
     setSubjectDirty(false); setBodyDirty(false); setError(null); setNotice(null);
     setSettings(null); setSettingsError(null); setSettingsLoading(false); setMailHistoryError(null); setCurrentRole(null); setSendMode(null); setPassword(""); setBusyLabel(null);
@@ -1037,7 +1044,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   },[activeTab,session?.user.id,currentRole]);
   useEffect(()=>{
-    if(!currentRole || currentRole==="viewer" || activeTab!=="mail"||!generatedDocument?.pdf||generatedPdfToken||busyLabel)return;
+    if(!currentRole || currentRole==="viewer" || activeTab!=="mail"||!generatedDocument?.pdf||pdfRemoved||generatedPdfToken||busyLabel)return;
     const key=generatedDocument.id+":"+selectedSendMode;
     if(attachmentAttempts.current.has(key))return;
     attachmentAttempts.current.add(key);
@@ -1047,7 +1054,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     });
     // One automatic attempt per document/mode. Recovery is an explicit action.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[activeTab,currentRole,generatedDocument?.id,generatedDocument?.pdf,generatedPdfToken,selectedSendMode,busyLabel]);
+  },[activeTab,currentRole,generatedDocument?.id,generatedDocument?.pdf,pdfRemoved,generatedPdfToken,selectedSendMode,busyLabel]);
 
   async function searchOrganizations(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
@@ -1289,7 +1296,107 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   }
 
   function removeGeneratedAttachment(token: string) {
+    if (generatedDocument && generatedPdfToken?.token === token) {
+      setRemovedPdfId(generatedDocument.id);
+      setAttachmentError(null);
+    }
     setGeneratedAttachmentTokens((current) => current.filter((item) => item.token !== token));
+  }
+
+  function reviewTargets(batch: boolean): SendTarget[] {
+    if (!batch) {
+      const locked = sendRecipientsLocked ? sendRecipientSnapshot : null;
+      return [{
+        key: idempotencyKey, serial: mailSerial, result: latestCheckResult, document: generatedDocument,
+        company: latestCheckResult?.companyName || generatedDocument?.companyName || selectedOrg?.name || "",
+        organizationId: locked?.organizationId ?? String(selectedOrg?.id ?? ""),
+        requesterEmail: locked?.requesterEmail ?? requesterEmail,
+        ccEmails: locked?.ccEmails ?? ccValidation.emails, subject, body,
+        manual: attachments.map(file => file.name),
+        generated: [...activeGeneratedAttachmentTokens.map(file => file.fileName),
+          ...(pendingGeneratedPdfCount && generatedDocument?.pdf ? [generatedDocument.pdf.fileName] : [])],
+      }];
+    }
+    return batchReadyForSend.map(item => {
+      const recipients = getBatchSendRecipients(item, activeBatchSendMode);
+      const result = item.result!;
+      return {
+        key: item.id, serial: item.serial, result, company: result.companyName, document: item.document,
+        ...recipients, mappingSerial: item.mapping!.serial, mappingName: item.mapping!.companyName,
+        subject: buildMailSubject(result.companyName),
+        body: renderMailBodyTemplate(userPreferences.mailBodyTemplate, recipients.requesterName || recipients.requesterEmail),
+        manual: [], generated: [item.document!.pdf!.fileName],
+      };
+    });
+  }
+
+  function currentProof(batch: boolean, targets: SendTarget[]) {
+    return reviewIdentity(targets, [
+      batch ? activeBatchSendMode : selectedSendMode, batch, autoSolved, engineerName,
+      settings?.defaultGroupId, settings?.fixedAssigneeEmail, settings?.defaultValues,
+      batch ? batchReadyForSend.map(item=>item.mapping?.defaultEngineerName) :
+        [attachments.map(file=>[file.size,file.lastModified]), selectedOrg?.id, requesterEmail, ccInput],
+    ]);
+  }
+
+  function prepareReview(batch: boolean) {
+    const scope = scopeVersion.current;
+    const before = targetVersion.current;
+    const user = recipientVersion.current;
+    setFinalReview(null);
+    void runBusy("조직·요청자·첨부 대조 중", async () => {
+      if (!batch && attachmentError) throw new Error("첨부 준비를 먼저 완료하세요.");
+      const targets = reviewTargets(batch);
+      const identity = currentProof(batch, targets);
+      const rows: ReviewedTarget[] = [];
+      const checkedAt = Date.now();
+      for (const target of targets) {
+        if (scope !== scopeVersion.current) return;
+        try {
+          const row = await reviewTarget(target, {
+            organizations: query => apiFetch("/api/zendesk/organizations?" + query),
+            users: id => apiFetch("/api/zendesk/users?organizationId=" + encodeURIComponent(id)),
+          }, checkedAt);
+          rows.push(row);
+        } catch (cause) {
+          throw new Error((target.serial ? target.serial + " · " : "") +
+            (cause instanceof Error ? cause.message : "수신자와 문서를 다시 확인하세요."));
+        }
+      }
+      if (scope !== scopeVersion.current || (!batch && (before !== targetVersion.current || user !== recipientVersion.current))) return;
+      setFinalReview({ rows, identity, confirmed: [], checkedAt });
+      if (batch) setIsBatchConfirmOpen(true);
+      else setIsConfirmOpen(true);
+    });
+  }
+
+  function approveReview(key: string, checked: boolean) {
+    setFinalReview(review => review && {
+      ...review, confirmed: [...review.confirmed.filter(id => id !== key), ...(checked ? [key] : [])],
+    });
+  }
+
+  function reviewMatches(batch: boolean, requireConfirmation = true) {
+    if (!finalReview || !(batch ? isBatchConfirmOpen : isConfirmOpen)) return false;
+    try {
+      const targets = reviewTargets(batch);
+      const proof = currentProof(batch, targets);
+      return requireConfirmation ? reviewComplete(finalReview, proof, targets.length) : finalReview.identity === proof;
+    } catch { return false; }
+  }
+
+  function validateReviewBeforeSend(batch: boolean) {
+    if (!reviewMatches(batch) || !finalReview) return false;
+    const now = Date.now();
+    if (now - finalReview.checkedAt > 5 * 60_000 ||
+      reviewTargets(batch).some(t => t.generated.length && !(Date.parse(t.document?.expiresAt || "") > now))) {
+      setIsConfirmOpen(false);
+      setIsBatchConfirmOpen(false);
+      setFinalReview(null);
+      setError("최종 확인 후 5분이 지났거나 문서가 만료되었습니다. 발송 내용을 다시 확인하세요.");
+      return false;
+    }
+    return true;
   }
 
   function openConfirm(event: FormEvent<HTMLFormElement>) {
@@ -1301,11 +1408,11 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       return;
     }
 
-    setIsConfirmOpen(true);
+    prepareReview(false);
   }
 
   async function sendTicket() {
-    if(!isReady || busyLabel)return;
+    if(!isReady || busyLabel || !validateReviewBeforeSend(false))return;
     const target = targetVersion.current; const recipient = recipientVersion.current;
     setError(null);
     setNotice(null);
@@ -1321,11 +1428,13 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       setSendRecipientSnapshot(recipients);
       const userTokens = attachments.length > 0 ? await uploadAttachments() : [];
       const nextGeneratedTokens =
-        generatedDocument?.pdf && !generatedPdfToken
+        generatedDocument?.pdf && pendingGeneratedPdfCount > 0
           ? await attachGeneratedToZendesk(generatedDocument, ["pdf"])
           : [];
       const generatedTokens = [...activeGeneratedAttachmentTokens, ...nextGeneratedTokens].map((item) => item.token);
       const uploadTokens = [...userTokens, ...generatedTokens];
+      if (uploadTokens.length !== attachmentCount || uploadTokens.some(token => !token?.trim()) || new Set(uploadTokens).size !== uploadTokens.length)
+        throw new Error("첨부 개수 또는 준비 상태가 바뀌었습니다. 다시 확인하세요.");
       if(target!==targetVersion.current || recipient!==recipientVersion.current)throw new DOMException("고객 또는 수신자가 변경되었습니다.","AbortError");
 
       const response = await apiFetch<TicketSendResponse>("/api/zendesk/tickets", {
@@ -1369,6 +1478,10 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
         body: formData,
       },
     );
+    if (response.uploads.length !== attachments.length || response.uploads.some((upload, index) =>
+      upload.dryRun !== selectedSendModeDryRun || upload.token !== response.uploadTokens[index] ||
+      upload.fileName !== attachments[index].name || upload.size !== attachments[index].size))
+      throw new Error("직접 첨부한 파일과 준비된 파일이 다릅니다.");
     return response.uploadTokens;
   }
 
@@ -1381,8 +1494,8 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     if (scope !== scopeVersion.current) throw new DOMException("계정이 변경되었습니다.", "AbortError");
     const doc = response.document;
     const pdfError = typeof doc.pdfStatus !== "string" && !doc.pdfStatus.ok ? doc.pdfStatus.message : "PDF가 생성되지 않았습니다. DOCX는 보존됩니다.";
-    setGeneratedDocument(current => current?.id === id ? doc : current);
-    setBatchItems(current => current.map(item => item.document?.id === id ? { ...item, document: doc, status: doc.pdf ? "documented" : "failed", error: doc.pdf ? null : pdfError } : item));
+    setGeneratedDocument(current => current?.id === id ? { ...doc, changes: current.changes } : current);
+    setBatchItems(current => current.map(item => item.document?.id === id ? { ...item, document: { ...doc, changes: item.document.changes }, status: doc.pdf ? "documented" : "failed", error: doc.pdf ? null : pdfError } : item));
     setDocumentLibrary(current => current.map(item => item.id === id ? { ...item, ...doc, pdfStatus: doc.pdf ? "success" : "failed", pdfErrorSummary: doc.pdf ? null : pdfError } : item));
     loadedTabs.current.delete("documents"); loadedTabs.current.delete("history");
     if (activeTab === "documents") void loadDocumentLibrary(session?.access_token, null, 0, appliedDocuments.current);
@@ -1423,7 +1536,10 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
           output: { docx: true, pdf: includePdf },
         }),
       });
-      const doc = response.document;
+      const doc = { ...response.document, changes: documentChanges(latestCheckResult, {
+        ...(documentIptablesOk === null ? {} : { iptables: documentIptablesOk }),
+        ...(documentAgentOk === null ? {} : { agent: documentAgentOk }),
+      }) };
       if(target!==targetVersion.current)return;
       setGeneratedAttachmentTokens([]);
       attachmentAttempts.current.clear();
@@ -1431,6 +1547,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       setIdempotencyKey(crypto.randomUUID());
       setSendRecipientSnapshot(null);
       setGeneratedDocument(doc);
+      setRemovedPdfId(null);
       refreshRecords();
 
       if (doc.pdf) {
@@ -1536,12 +1653,14 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   ) {
     const target = targetVersion.current;
     const response = await apiFetch<{
+      documentId: string;
       uploads: Array<{ token: string; fileName: string; type: "docx" | "pdf"; size: number; dryRun: boolean }>;
     }>("/api/zendesk/uploads/generated", {
       method: "POST",
       body: JSON.stringify({ documentId: doc.id, types, dryRun: mode === "dry-run" }),
     });
     if(target!==targetVersion.current)throw new DOMException("점검 대상이 변경되었습니다.","AbortError");
+    verifyUploads(doc, response, types, mode === "dry-run");
     const tokens = response.uploads.map((upload) => ({
       token: upload.token,
       fileName: upload.fileName,
@@ -1572,6 +1691,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       await attachGeneratedToZendesk(doc, ["pdf"]);
       if(target!==targetVersion.current)return;
       setGeneratedDocument(doc);
+      setRemovedPdfId(null);
       setActiveTab("mail");
       setNotice(`${doc.companyName} PDF를 메일 첨부에 추가했습니다.`);
     });
@@ -1589,7 +1709,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     setSelectedSendMode(nextMode);
     setGeneratedAttachmentTokens((current) => current.filter((item) => item.dryRun === nextDryRun));
 
-    if (generatedDocument?.pdf && !hasMatchingGeneratedPdf) {
+    if (generatedDocument?.pdf && !pdfRemoved && !hasMatchingGeneratedPdf) {
       await runBusy("PDF 첨부 갱신 중", async () => {
         await attachGeneratedToZendesk(generatedDocument, ["pdf"], nextMode);
       });
@@ -1866,7 +1986,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       normal: false,
       result: null,
       document: null,
-      mapping: findBatchMapping(batchMappings, serial, ""),
+      mapping: findBatchMapping(batchMappings, serial),
       error: null,
       sendTicketId: null,
       sendTicketUrl: null,
@@ -1896,9 +2016,8 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             body: JSON.stringify({ serial: item.serial }),
           });
           const result = response.result;
-          const mapping = findBatchMapping(batchMappings, result.serial || item.serial, result.companyName);
+          const mapping = findBatchMapping(batchMappings, result.serial || item.serial);
           const normal = isBatchNormalResult(result);
-          const autoSelected = isBatchAutoSelectableResult(result);
           updateBatchItem(item.id, (current) => ({
             ...current,
             serial: result.serial || current.serial,
@@ -1906,7 +2025,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             normal,
             result,
             mapping,
-            selected: autoSelected,
+            selected: normal,
           }));
         } catch (nextError) {
           if(nextError instanceof DOMException && nextError.name === "AbortError")throw nextError;
@@ -1934,7 +2053,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       ...item,
       mapping,
       mappingNeedsSelection: !mapping,
-      selected: Boolean(item.result && mapping) ? item.selected : item.selected,
+      selected: item.selected,
     }));
   }
 
@@ -1942,13 +2061,13 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     setBatchItems((current) =>
       current.map((item) => ({
         ...item,
-        selected: item.result ? isBatchAutoSelectableResult(item.result) : false,
+        selected: Boolean(item.result && item.normal),
       })),
     );
   }
 
   function selectMappedBatchItems() {
-    setBatchItems((current) => current.map((item) => ({ ...item, selected: Boolean(item.result && item.mapping) })));
+    setBatchItems((current) => current.map((item) => ({ ...item, selected: Boolean(item.result && item.normal && item.mapping) })));
   }
 
   function selectFailedBatchItems() {
@@ -2001,6 +2120,11 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
           }
           const serverModel = inferDocumentServerModel(item.result.system.serverModel || item.result.hardwareType);
           const batchEngineerName = normalizeActiveEngineerName(item.mapping?.defaultEngineerName ?? "") || engineerName || normalizeActiveEngineerName(userPreferences.defaultEngineerName) || "점검자";
+          const flagOverrides = {
+            ...resolveDefaultDocumentFlagOverride(item.result, "iptables", userPreferences.defaultIptablesStatus),
+            ...resolveDefaultDocumentFlagOverride(item.result, "agent", userPreferences.defaultAgentStatus),
+          };
+          const changes = documentChanges(item.result, flagOverrides);
           const response = await apiFetch<{ document: GeneratedDocument; pdfConverterEnabled: boolean }>(
             "/api/documents/check-report",
             {
@@ -2008,10 +2132,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
               body: JSON.stringify({
                 checkResult: item.result,
                 manual: {
-                  flagOverrides: {
-                    ...resolveDefaultDocumentFlagOverride(item.result, "iptables", userPreferences.defaultIptablesStatus),
-                    ...resolveDefaultDocumentFlagOverride(item.result, "agent", userPreferences.defaultAgentStatus),
-                  },
+                  flagOverrides,
                   companyName: item.result.companyName,
                   serial: item.result.serial,
                   productName: item.result.softwareName || "오피스키퍼",
@@ -2027,7 +2148,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
           updateBatchItem(item.id, (current) => ({
             ...current,
             status: response.document.pdf ? "documented" : "failed",
-            document: response.document,
+            document: { ...response.document, changes },
             error: response.document.pdf ? null : "PDF가 생성되지 않았습니다.",
           }));
         } catch (nextError) {
@@ -2074,10 +2195,11 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       setBatchSendMode(safeMode);
     }
     setError(null);
-    setIsBatchConfirmOpen(true);
+    prepareReview(true);
   }
 
   async function sendBatchZendesk() {
+    if (busyLabel || !validateReviewBeforeSend(true)) return;
     const scope = scopeVersion.current;
     const safeMode = resolveSafeSendMode(batchSendMode, canRealSend);
     const isDryRun = safeMode === "dry-run";
@@ -2137,12 +2259,15 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
           sendRecipients: recipients,
         }));
         try {
+          validateDocument(item.document, item.serial);
           const uploadResponse = await apiFetch<{
+            documentId: string;
             uploads: Array<{ token: string; fileName: string; type: "docx" | "pdf"; size: number; dryRun: boolean }>;
           }>("/api/zendesk/uploads/generated", {
             method: "POST",
             body: JSON.stringify({ documentId: item.document.id, types: ["pdf"], dryRun: isDryRun }),
           });
+          verifyUploads(item.document, uploadResponse, ["pdf"], isDryRun);
           const uploadedPdf = uploadResponse.uploads.find((upload) => upload.type === "pdf") ?? null;
           const response = await apiFetch<TicketSendResponse>("/api/zendesk/tickets", {
             method: "POST",
@@ -2574,7 +2699,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                       <div className="flex items-center gap-2">
                         <h3 className="text-sm font-medium">첨부 파일</h3>
                         <Badge variant={generatedPdfToken ? "secondary" : "outline"}>
-                          PDF {generatedPdfToken ? "자동 첨부" : "대기"}
+                          PDF {generatedPdfToken ? "자동 첨부" : pdfRemoved ? "제거됨" : "대기"}
                         </Badge>
                         <Badge variant="outline">총 {attachmentCount}개</Badge>
                       </div>
@@ -2607,6 +2732,10 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                           </Button>
                         </div>
                       ))}
+                {pdfRemoved && generatedDocument?.pdf && <Button type="button" variant="outline" size="sm" disabled={Boolean(busyLabel)}
+                  onClick={() => void runBusy("PDF 첨부 준비 중", async () => {
+                    await attachGeneratedToZendesk(generatedDocument, ["pdf"]); setRemovedPdfId(null); setAttachmentError(null);
+                  })}>제거한 PDF 다시 첨부</Button>}
                       {attachments.length === 0 && activeGeneratedAttachmentTokens.length === 0 ? (
                         <p className="px-4 py-4 text-sm text-muted-foreground">첨부 파일 없음</p>
                       ) : (
@@ -2907,7 +3036,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             <DialogDescription className="sr-only">발송 직전 점검 항목</DialogDescription>
           </DialogHeader>
           <div className="grid gap-3 py-2 text-sm sm:grid-cols-2">
-            <ConfirmItem label="조직" value={selectedOrg?.name ?? "-"} />
+              <RecipientReview itemKey={idempotencyKey} review={reviewMatches(false, false) ? finalReview : null} company={latestCheckResult?.companyName || generatedDocument?.companyName} onChange={approveReview} />
             {mailSerial && <ConfirmItem label="시리얼" value={mailSerial} />}
             <ConfirmItem label="요청자" value={requesterEmail} />
             <ConfirmItem label="참조(CC)" value={ccValidation.emails.length ? ccValidation.emails.join(", ") : "참조 없음"} wide />
@@ -2932,7 +3061,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             <Button variant="outline" onClick={() => setIsConfirmOpen(false)} type="button">
               닫기
             </Button>
-            <Button disabled={Boolean(busyLabel)} onClick={() => void sendTicket()} type="button">
+            <Button disabled={Boolean(busyLabel) || !isReady || !reviewMatches(false)} onClick={() => void sendTicket()} type="button">
               {selectedSendMode === "dry-run" ? "테스트 실행" : "실제 전송"}
             </Button>
           </DialogFooter>
@@ -2958,7 +3087,8 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
           </div>
           <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain px-5 pb-2">
             <p className="text-xs leading-5 text-muted-foreground">요청자와 CC는 서로의 주소와 티켓 답변을 볼 수 있습니다. 이미 시도한 항목의 재시도에는 최초 수신처를 유지합니다.</p>
-            {isBatchConfirmOpen && batchReadyForSend.map((item, index) => {
+            {isBatchConfirmOpen && !reviewMatches(true, false) && <p role="alert">목록이 변경되었습니다. 창을 닫고 다시 확인하세요.</p>}
+            {isBatchConfirmOpen && reviewMatches(true, false) && batchReadyForSend.map((item, index) => {
               const recipients = getBatchSendRecipients(item, activeBatchSendMode);
               const requester = recipients.requesterName || recipients.requesterEmail || "담당자";
               const mailBody = renderMailBodyTemplate(userPreferences.mailBodyTemplate, requester);
@@ -2967,8 +3097,10 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                   <summary className="cursor-pointer px-4 py-3 text-sm font-medium">
                     {index + 1}. {item.result?.companyName || item.serial} · {recipients.requesterName || "이름 없음"} (
                     {recipients.requesterEmail || "이메일 없음"})
+                    {finalReview?.rows[index]?.warnings.length ? <span className="ml-2 text-amber-700 dark:text-amber-300">{finalReview.confirmed.includes(item.id) ? "확인함" : "검토 필요"}</span> : null}
                   </summary>
                   <div className="space-y-3 border-t px-4 py-3 text-xs">
+                    <RecipientReview review={finalReview} itemKey={item.id} company={item.result?.companyName} onChange={approveReview} />
                     <div className="grid gap-2 sm:grid-cols-2">
                       <ConfirmItem label="시리얼" value={item.result?.serial || item.serial} />
                       <ConfirmItem label="참조(CC)" value={recipients.ccEmails.length ? recipients.ccEmails.join(", ") : "참조 없음"} wide />
@@ -2991,7 +3123,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             <Button variant="outline" onClick={() => setIsBatchConfirmOpen(false)} type="button">
               닫기
             </Button>
-            <Button disabled={Boolean(busyLabel) || batchReadyForSend.length === 0} onClick={() => void sendBatchZendesk()} type="button">
+            <Button disabled={Boolean(busyLabel) || !reviewMatches(true) || batchReadyForSend.length === 0} onClick={() => void sendBatchZendesk()} type="button">
               확인 후 {batchSendMode === "dry-run" ? "테스트 전송" : "실제 전송"}
             </Button>
           </DialogFooter>
@@ -3160,7 +3292,7 @@ function validateCcInput(value: unknown, requesterEmail: string) {
 function findSingleRecipientMapping(mappings: CustomerMailMapping[], target: {
   serial: string; companyName: string; organizationId: string; requesterEmail: string;
 }) {
-  const mapping = findBatchMapping(mappings, target.serial, target.companyName);
+  const mapping = findBatchMapping(mappings, target.serial);
   return mapping && target.organizationId && target.requesterEmail &&
     mapping.zendeskOrgId.trim() === target.organizationId.trim() &&
     mapping.requesterEmail.trim().toLowerCase() === target.requesterEmail.trim().toLowerCase() ? mapping : null;
@@ -3261,14 +3393,12 @@ function writeBatchMappings(
   } catch { return { cached: false, recoveryMappings: [] }; }
 }
 
-function findBatchMapping(mappings: CustomerMailMapping[], serial: string, companyName: string) {
-  const normalizedSerial = customerMappingSerialKey(serial);
-  const normalizedCompany = companyName.trim().toLowerCase();
-  return (
-    mappings.find((mapping) => normalizedSerial && customerMappingSerialKey(mapping.serial) === normalizedSerial) ??
-    mappings.find((mapping) => !customerMappingSerialKey(mapping.serial) && mapping.companyName && mapping.companyName.trim().toLowerCase() === normalizedCompany) ??
-    null
-  );
+function findBatchMapping(mappings: CustomerMailMapping[], serial: string) {
+  // Company-only records remain available for explicit manual assignment.
+  const key = customerMappingSerialKey(serial);
+  if (!key || !/^(?:LO)?\d+$/i.test(serial.trim())) return null;
+  const matches = mappings.filter(m => /^(?:LO)?\d+$/i.test(m.serial.trim()) && customerMappingSerialKey(m.serial) === key);
+  return matches.length === 1 ? matches[0] : null;
 }
 
 function reconcileBatchItemMappings(items: BatchItem[], mappings: CustomerMailMapping[]): BatchItem[] {
@@ -3281,7 +3411,7 @@ function reconcileBatchItemMappings(items: BatchItem[], mappings: CustomerMailMa
     // becomes unmapped; never retain its old requester/CC or silently substitute.
     const mapping = identity
       ? mappings.find(candidate => customerMappingStorageIdentity(candidate) === identity) ?? null
-      : findBatchMapping(mappings, item.result?.serial || item.serial, item.result?.companyName || "");
+      : findBatchMapping(mappings, item.result?.serial || item.serial);
     return item.mapping === mapping ? item : { ...item, mapping, mappingNeedsSelection: Boolean(identity && !mapping) };
   });
 }
@@ -3439,15 +3569,7 @@ function hashString(value: string) {
 }
 
 function isBatchNormalResult(result: CheckResult) {
-  return getBatchReviewReasons(result).length === 0;
-}
-
-function isBatchAutoSelectableResult(result: CheckResult) {
-  return getBatchReviewReasons(result, { ignoreAgent: true, ignoreDiskUsage: true }).length === 0;
-}
-
-function getBatchReviewReasons(result: CheckResult, options: { ignoreAgent?: boolean; ignoreDiskUsage?: boolean } = {}) {
-  return getBatchCheckReviewReasons(result, options);
+  return getBatchCheckReviewReasons(result).length === 0;
 }
 
 function formatBatchStatus(status: BatchItem["status"]) {
@@ -3774,11 +3896,12 @@ function BatchWorkflowPanel({
   const selectedCount = items.filter((item) => item.selected).length;
   const checkedCount = items.filter((item) => item.result).length;
   const normalCount = items.filter((item) => item.normal).length;
-  const manualMappingOptions = uniqueManualMappingOptions(mappings);
   const [detailItemId, setDetailItemId] = useState<string | null>(null);
   const [mappingSearchQuery, setMappingSearchQuery] = useState("");
   const [lastMappingDeleteId, setLastMappingDeleteId] = useState<string | null>(null);
   const detailItem = items.find((item) => item.id === detailItemId) ?? null;
+  const manualMappingOptions = uniqueManualMappingOptions(mappings.filter(mapping => !mapping.serial.trim() ||
+    (/^(?:LO)?\d+$/i.test(mapping.serial.trim()) && customerMappingSerialKey(mapping.serial) === customerMappingSerialKey(detailItem?.serial || ""))));
   const serialRows = serialInputToRows(serialInput);
   const serialInputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const pendingSerialFocusIndex = useRef<number | null>(null);
@@ -3896,7 +4019,7 @@ function BatchWorkflowPanel({
             </tr>)}
             {!visibleItems.length&&<tr><Td colSpan={7}><div className="py-12 text-center text-muted-foreground">{items.length?"조건에 맞는 항목이 없습니다. 필터를 변경해 보세요.":"시리얼을 추가해 점검을 시작하세요."}</div></Td></tr>}
           </tbody></table></div>
-          <details className="batch-selection-options"><summary>선택 도구<span>전체 목록 기준</span></summary><div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={busy||!items.length} onClick={onSelectNormal}>자동 선택 조건 충족</Button><Button variant="outline" size="sm" disabled={busy||!items.length} onClick={onSelectMapped}>매핑 완료 선택</Button><Button variant="outline" size="sm" disabled={busy||!failedCount} onClick={onSelectFailed}>실패 항목 선택 {failedCount}</Button></div></details>
+          <details className="batch-selection-options"><summary>선택 도구<span>전체 목록 기준</span></summary><div className="flex flex-wrap gap-2"><Button variant="outline" size="sm" disabled={busy||!items.length} onClick={onSelectNormal}>정상만 선택</Button><Button variant="outline" size="sm" disabled={busy||!items.length} onClick={onSelectMapped}>정상·매핑 완료 선택</Button><Button variant="outline" size="sm" disabled={busy||!failedCount} onClick={onSelectFailed}>실패 항목 선택 {failedCount}</Button></div></details>
           <details className="batch-selection-options"><summary>공통 점검 의견<span>선택 항목의 확인서에 반영</span></summary><Textarea aria-label="일괄 점검 의견" value={documentOpinion} onChange={event=>onDocumentOpinionChange(event.target.value)} placeholder="모든 선택 항목에 동일하게 적용할 의견"/></details>
         </div>
         <DetailDrawer open={isActive && detailOpen} onOpenChange={open=>{if(!open){setMappingOpen(false);setDetailItemId(null);}}} title={mappingOpen?"담당자 매핑":"일괄 작업 상세"} returnFocus={()=>rowTrigger.current}>
@@ -4056,6 +4179,8 @@ function BatchWorkflowPanel({
             {detailItem.sendWarning&&<div role="alert" className="rounded-lg border border-amber-400/40 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-200">{detailItem.sendWarning}</div>}
             {detailItem.status === "sent" && <p className="text-xs leading-relaxed text-muted-foreground">{formatAutoSolveRecord({ autoSolveEvidence: detailItem.sendAutoSolveEvidence, autoSolveRecordedAt: detailItem.sendAutoSolveRecordedAt })}</p>}
             <div className="space-y-3"><InfoRow label="작업 상태" value={detailItem.status === "sent" ? formatBatchSendResult(detailItem) : formatBatchStatus(detailItem.status)}/><Field label="담당자 매핑"><select aria-label={`${detailItem.serial} 매핑 수동 선택`} className={selectClassName} disabled={busy || Boolean(detailItem.sendIdempotencyKey)} value={selectedManualMappingOptionId(manualMappingOptions,detailItem.mapping)} onChange={event=>onApplyMapping(detailItem.id,event.target.value==="__none"?"":event.target.value)}><option value="__none">수동 연결 선택</option>{manualMappingOptions.map(mapping=><option value={mapping.id} key={mapping.id}>{formatManualMappingLabel(mapping)}</option>)}</select></Field>
+                {!detailItem.mapping && <p className="text-xs text-muted-foreground">시리얼이 없거나 중복된 매핑은 자동으로 적용하지 않습니다. 조직과 담당자를 직접 선택하세요.</p>}
+                {detailItem.result && !detailItem.normal && <p className="text-sm text-amber-700 dark:text-amber-300">{getBatchCheckReviewReasons(detailItem.result).join(" · ")}</p>}
               <p className="break-all text-xs text-muted-foreground">{batchCcDescription(detailItem)}</p>
               {detailItem.mappingNeedsSelection && !detailItem.mapping && <p className="text-xs leading-5 text-muted-foreground">기존 연결이 해제되었습니다. 최신 매핑을 직접 선택한 뒤 발송 내용을 확인하세요.</p>}
               {detailItem.sendIdempotencyKey && <p className="text-xs leading-5 text-muted-foreground">이미 시도한 항목의 수신처는 고정됩니다. 재시도는 최초 조직·요청자·CC를 유지합니다.</p>}
@@ -4176,6 +4301,24 @@ function buildTicketSendNotice(response: TicketSendResponse) {
     {formatAutoSolveRecord(response) && <span className="mt-2 block text-xs font-normal">{formatAutoSolveRecord(response)}</span>}
     <span className="mt-2 block break-all text-xs font-normal">{formatCcRecipients(response)}</span>
   </>;
+}
+
+function RecipientReview({ review, itemKey, company, onChange }: {
+  review: SendReview | null; itemKey: string; company?: string; onChange: (id: string, checked: boolean) => void;
+}) {
+  const row = review?.rows.find(r => r.key === itemKey);
+  if (!row || !review) return <p role="alert" className="text-sm text-destructive">내용이 변경됐습니다. 창을 닫고 다시 확인하세요.</p>;
+  return <section className="recipient-review sm:col-span-2" data-flagged={row.warnings.length > 0}>
+    <strong>{row.warnings.length ? "발송 전 검토 필요" : "조직과 요청자 대조 완료"}</strong>
+    {company && <p>점검 고객사　{company}</p>}
+    <p>Zendesk 조직　{row.organization || "이름 없음"}</p>
+    {row.warnings.length > 0 && <>
+      <ul>{row.warnings.map(w => <li key={w}>{w}</li>)}</ul>
+      <label><input type="checkbox" checked={review.confirmed.includes(itemKey)}
+        onChange={e=>onChange(itemKey,e.currentTarget.checked)} />
+        주의 사항과 수신처·첨부를 확인했습니다</label>
+    </>}
+  </section>;
 }
 
 function ConfirmItem({ label, value, wide = false }: { label: string; value: string; wide?: boolean }) {

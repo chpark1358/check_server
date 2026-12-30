@@ -191,14 +191,14 @@ export function POST(request: NextRequest) {
       createdAt: inserted.created_at,
       expiresAt: inserted.expires_at,
       docx: {
-        fileName: docxFileName,
+        fileName: buildDocumentDisplayFileName(context.companyName, inserted.created_at, "docx"),
         size: docxBuffer.byteLength,
         downloadUrl: docxDownloadUrl,
       },
       pdf:
         pdfBuffer && pdfFileName && pdfDownloadUrl
           ? {
-              fileName: pdfFileName,
+              fileName: buildDocumentDisplayFileName(context.companyName, inserted.created_at, "pdf"),
               size: pdfBuffer.byteLength,
               downloadUrl: pdfDownloadUrl,
               status: "success",

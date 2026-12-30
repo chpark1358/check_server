@@ -163,6 +163,7 @@ test("invalid check data is audited as a failure and never returned as successfu
     "@/lib/server/audit": { writeAuditLog: async (_db, _user, action) => { actions.push(action); } },
     "@/lib/server/rate-limit": { enforceRateLimit: async () => {} },
     "@/lib/server/solution-auth": { readSolutionSessionFromRequest: () => ({ token: "test-only-token", tokenType: "Bearer" }) },
+    "@/lib/server/inspection-history": { inspectionHistory: async () => assert.fail("must not compare an invalid result") },
     "@/lib/server/solution-checkup": upstream.api,
   });
   await rejectsCode(() => route.POST({}), "SOLUTION_CHECKUP_INVALID_RESPONSE");

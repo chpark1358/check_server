@@ -580,3 +580,35 @@
   .telemetry .resource-bars .meter-line { grid-template-columns:109px minmax(0,1fr) minmax(34px,auto) }
   .history-stats { gap:6px 1px }
 }
+.recipient-review {border:1px solid var(--border);background:var(--muted);border-radius:10px;display:grid;gap:6px;padding:13px 15px;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
+.recipient-review[data-flagged=true] {background:color-mix(in srgb,#d97706 8%,var(--card));border-color:color-mix(in srgb,#d97706 45%,var(--border))}
+.recipient-review strong {font-size:14px}
+.recipient-review ul {list-style:disc;padding-left:18px;font-weight:500}
+.recipient-review label {display:flex;gap:9px;align-items:center;border-top:1px solid var(--border);min-height:44px;padding-top:7px;color:var(--foreground);font-weight:600;cursor:pointer}
+.recipient-review input {flex:none;width:17px;height:17px;accent-color:var(--primary)}
+.check-brief{min-width:0;padding:12px 19px 15px;background:var(--card);border:1px solid var(--border);border-top:0;font-size:13px;line-height:1.65;overflow-wrap:anywhere}
+.check-brief[data-review=true]{box-shadow:inset 3px 0 #c58218}
+.brief-title,.brief-controls,.brief-title h3,.check-brief button,.brief-compare summary{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.brief-title,.brief-controls{justify-content:space-between}
+.brief-title h3{font-size:15px;font-weight:680;letter-spacing:-.025em}
+.check-brief button{min-height:38px;padding:5px 10px;border:1px solid var(--border);border-radius:8px;cursor:pointer;color:var(--foreground);font-weight:550;background:var(--card)}
+.check-brief button:hover{background:var(--muted)}
+.check-brief textarea{display:block;padding:8px;width:100%;background:var(--muted);border-radius:6px}
+.check-brief ul{list-style:disc;padding-left:19px;margin:3px 0 0}
+.check-brief li::marker{color:var(--primary)}
+.check-brief[data-review=true] li::marker{color:#bd711c}
+.check-brief .brief-empty,.brief-compare{border-top:1px solid var(--border);padding-top:8px;margin-top:10px}
+.brief-empty,.brief-controls,.brief-compare p,.check-brief [role=status]{font-size:12px;color:var(--muted-foreground)}
+.brief-compare summary{min-height:36px;cursor:pointer;font-weight:650}
+.brief-compare summary span{margin-left:auto;font-size:12px;color:var(--primary)}
+.brief-compare summary::after{content:"＋";font-size:15px}
+.brief-compare[open] summary::after{content:"−"}
+.brief-compare table{width:100%;table-layout:fixed;font-size:13px;font-variant-numeric:tabular-nums;margin:10px 0}
+.brief-compare th,.brief-compare td{text-align:right;padding:8px 5px;border-bottom:1px solid var(--border);overflow-wrap:anywhere;word-break:keep-all}
+.brief-compare th:first-child{text-align:left;width:32%;font-weight:550}
+.brief-compare thead{background:var(--muted)}
+.brief-compare [data-tone=worse]{color:#9b470d;font-weight:650}
+.brief-compare [data-tone=better]{color:#08705c;font-weight:650}
+.dark .brief-compare [data-tone=worse]{color:#ffc87c}
+.dark .brief-compare [data-tone=better]{color:#77e1c4}
+@media(max-width:640px){.check-brief{padding:9px 12px 12px}.check-brief button,.brief-compare summary{min-height:44px}.brief-compare table{font-size:12px}.brief-compare th,.brief-compare td{padding:7px 2px}.brief-compare th:first-child{width:28%}}

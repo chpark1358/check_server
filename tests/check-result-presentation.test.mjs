@@ -17,7 +17,7 @@ const presentation = load("../src/lib/check-result-presentation.ts", { "@/lib/ch
 function collectedResult() {
   return {
     quality: { version: 1, missingFields: [], invalidFields: [] },
-    flags: { agent: true, mail: false, web: true, httpd: true, mysqld: true, ntp: true, iptables: true, firewall: false, backup: true },
+    flags: { agent: true, mail: false, web: true, httpd: true, mysqld: true, ntp: true, iptables: true, firewall: true, backup: true },
     warnings: [], license: { total: 100, used: 0, unverified: 0 },
     system: { cpuUsagePercent: 0, memUsagePercent: 0, memTotalGb: 32, load1: 0, load5: 0, load15: 0 },
     disks: { root: { usedPercent: 0 }, home: { usedPercent: 0 }, storage: { usedPercent: 0 } },
@@ -52,22 +52,33 @@ test("missing and invalid placeholders never appear as measured zero or failed s
   assert.equal(presentation.collectedServiceText(result, "web", true), "확인불가");
 });
 
-test("batch automatic selection keeps known agent and high disk policy exceptions", () => {
-  const result = collectedResult();
-  result.flags.agent = false;
-  result.disks.storage.usedPercent = 95;
-  result.license.unverified = 3;
-  result.warnings = ["에이전트 연결 확인", "메일 서버 미사용"];
-  assert.ok(presentation.getBatchCheckReviewReasons(result).length > 0);
-  assert.equal(presentation.getBatchCheckReviewReasons(result, { ignoreAgent: true, ignoreDiskUsage: true }).length, 0);
+test("agent, license, disk and each resource warning independently require review", () => {
+  for (const mutate of [
+    r => { r.flags.agent = false; }, r => { r.flags.firewall = false; }, r => { r.disks.home.usedPercent = 80; },
+    r => { r.license.unverified = 1; }, r => { r.warnings = ["에이전트 연결 확인"]; },
+    r => { r.system.cpuUsagePercent = 75; }, r => { r.system.memUsagePercent = 75; },
+  ]) {
+    const result = collectedResult();
+    mutate(result);
+    assert.equal(presentation.getBatchCheckReviewReasons(result).length, 1);
+  }
 });
 
-test("unknown required fields block automatic selection even where known failures have policy exceptions", () => {
+test("collection age is checked in KST including exact threshold and invalid time", () => {
+  const r = collectedResult();
+  r.retrievedAt = "2026-12-30T00:00:00Z";
+  for (const [time, count] of [["2026-12-29 09:00:00",1],["2026-12-29T00:00:01Z",0],["2026-12-30T10:00:00+09:00",1],["?",1]]) {
+    r.system.checkTime = time;
+    assert.equal(presentation.getBatchCheckReviewReasons(r).length, count);
+  }
+});
+
+test("unknown required fields always block automatic selection", () => {
   for (const key of presentation.REQUIRED_CHECK_FIELDS) {
     for (const bucket of ["missingFields", "invalidFields"]) {
       const result = collectedResult();
       result.quality[bucket] = [key];
-      const reasons = presentation.getBatchCheckReviewReasons(result, { ignoreAgent: true, ignoreDiskUsage: true });
+      const reasons = presentation.getBatchCheckReviewReasons(result);
       assert.ok(reasons.some(reason => reason.startsWith("수집 확인 필요:")), `${bucket} ${key} must block automatic selection`);
     }
   }

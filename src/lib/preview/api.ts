@@ -39,7 +39,7 @@ export function previewCheckResult(serial = "LO00001001"): CheckResult {
     system: {
       osInfo: "Linux (가상 데이터)", serverModel: "VM", cpuUsagePercent: 24, memTotalGb: 16,
       memUsagePercent: 58, load1: .12, load5: .18, load15: .21,
-      checkTime: "2026-10-15T09:00:00+09:00", lastReboot: "2026-10-01",
+      checkTime: new Date(Date.now() - 3600000).toISOString(), lastReboot: "2026-10-01",
     },
     disks: {
       root: { mount: "/", size: "100G", used: "42G", usedPercent: 42 },
@@ -61,6 +61,22 @@ export function previewCheckResult(serial = "LO00001001"): CheckResult {
     result.quality = { version: 1, missingFields: ["system.cpuUsagePercent", "flags.agent", "versions.agentMac"], invalidFields: ["disks.storage.usedPercent"] };
     result.warnings = ["가상 검증 시나리오: CPU·Agent 미수집, 스토리지 사용률 형식 오류"];
   }
+  result.retrievedAt = new Date().toISOString();
+  switch (serial.replace(/\D/g, "")) {
+    case "00009001": result.flags.agent = false; break;
+    case "00009002": result.disks.home.usedPercent = 91; break;
+    case "00009003": result.license.unverified = 1; break;
+    case "00009004": result.system.checkTime = new Date(Date.now() - 2 * DAY).toISOString(); break;
+    case "00009005": result.companyName = "예시 고객 · 명칭 재확인"; break;
+  }
+  // Self-contained examples for the preview workspace. Never use real history here.
+  result.previous = serial.endsWith("9004") ? {status:"first"} : {
+    status:"ready",
+    snapshot:{at:new Date(Date.now() - 7*DAY).toISOString(),values:{
+      cpu:19, memory:63, root:42, home:53, storage:62, unverified:0, agent:true,
+      web:true, httpd:true, mysqld:true, ntp:true, iptables:true, backup:true,
+    }},
+  };
   return result;
 }
 
@@ -332,10 +348,20 @@ export function createPreviewApi(): PreviewApi {
     }
     if (u.pathname === "/api/zendesk/uploads/generated") {
       const types = Array.isArray(body.types) ? body.types.filter(type => type === "pdf" || type === "docx") : ["pdf"];
-      const uploads = types.map(type => ({ token: "preview-upload-" + type, fileName: "가상_정기점검." + type, type, size: 70200, dryRun: true }));
+      const original = documents.find(doc => doc.id === body.documentId);
+      const uploads = types.map(type => {
+        const file = type === "pdf" ? original?.pdf : original?.docx;
+        return { token: "preview-upload-" + type, fileName: file?.fileName ?? "가상_정기점검." + type, type, size: file?.size ?? 70200, dryRun: true };
+      });
       return wrap({ documentId: body.documentId ?? null, uploads, uploadTokens: uploads.map(upload => upload.token) });
     }
-    if (u.pathname === "/api/zendesk/uploads") return wrap({ uploadTokens: [], uploads: [] });
+    if (u.pathname === "/api/zendesk/uploads") {
+      const files = typeof FormData !== "undefined" && init.body instanceof FormData ? init.body.getAll("files") : [];
+      const uploads = files.flatMap((file,index) => typeof file === "string" ? [] : [{
+        token:"preview-local-" + index, fileName:file.name, size:file.size, dryRun:true,
+      }]);
+      return wrap({ uploadTokens:uploads.map(file => file.token), uploads });
+    }
     if (u.pathname === "/api/zendesk/tickets") return wrap({ dryRun: true, duplicate: false, ticketId: null, ticketUrl: null, autoSolveStatus: "not_requested", autoSolveError: null, ccEmails: parseCcEmails(body.ccEmails, stringValue(body.requesterEmail)), ccEvidence: "recorded", previewPayload: previewTicket(body) });
     if (u.pathname === "/api/zendesk/tickets/preview") return wrap({ preview: { dryRunOnly: true, ticket: previewTicket(body) } });
     if (u.pathname === "/api/admin/overview") return wrap({

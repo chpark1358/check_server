@@ -127,6 +127,7 @@ test("checkup rejects another app user's CRM cookies before calling upstream", a
     "@/lib/server/rate-limit": { enforceRateLimit: async () => {} },
     "@/lib/server/solution-auth": auth,
     "@/lib/server/solution-checkup": { fetchCheckup: async () => { fetches++; throw new Error("Must not fetch"); } },
+    "@/lib/server/inspection-history": { inspectionHistory: async () => assert.fail("must not read history before authorization") },
   });
   assert.equal((await route.POST(request(session()))).code, "SOLUTION_SESSION_MISMATCH");
   assert.equal(fetches, 0);
