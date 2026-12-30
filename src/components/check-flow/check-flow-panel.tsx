@@ -364,7 +364,7 @@ export function CheckFlowPanel({ userId, accessToken, onResult, apiClient, previ
   );
 }
 
-export function ResultSummary({ result, documentFlags }: { result: CheckResult; documentFlags?: Partial<Record<string, boolean>> }) {
+export function ResultSummary({ result, documentFlags, onCompare }: { result: CheckResult; onCompare?:()=>void; documentFlags?: Partial<Record<string, boolean>> }) {
   const [serviceFilter, setServiceFilter] = useState<"all" | "attention">("all");
   const rawRows = buildRawRows(result);
   const logData = parseRawLogData(result.raw.logData);
@@ -412,7 +412,7 @@ export function ResultSummary({ result, documentFlags }: { result: CheckResult; 
         </div>
       </header>
       <div className="result-body">
-        <CheckBrief key={result.serial + result.system.checkTime + (result.retrievedAt || "")} result={result} flagged={reviewReasons.length > 0} />
+        <CheckBrief key={result.serial + result.system.checkTime + (result.retrievedAt || "")} result={result} flagged={reviewReasons.length > 0} onCompare={onCompare} />
         {Boolean(unknownFields.length || result.warnings.length) && <div className="mx-5 my-2 text-sm">
           <div className="min-w-0 flex-1">
             {unknownFields.length ? <details className="mt-2 text-xs leading-relaxed"><summary className="cursor-pointer font-medium">수집 확인이 필요한 항목</summary><p className="mt-1 text-muted-foreground">값이 없거나 해석할 수 없어 정상·이상을 판단하지 않았습니다. 수집 원본을 확인하세요.</p><ul className="mt-1 list-disc space-y-0.5 pl-4">{unknownFields.map(key => <li key={key}>{CHECK_FIELD_LABELS[key]} · {checkFieldIssueLabel(result, key)}</li>)}</ul></details> : null}

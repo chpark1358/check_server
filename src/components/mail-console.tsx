@@ -31,6 +31,8 @@ import {
 } from "@/components/ui/select";
 import { UserSettingsPanel } from "@/components/user-settings-panel";
 import { MailDocumentPreview } from "@/components/mail-document-preview";
+import { comparisonFiles } from "@/lib/comparison-files";
+import { InspectionComparison, type ComparisonData } from "@/components/inspection-comparison";
 import { ViewerWorkspace } from "@/components/viewer-workspace";
 import { WorkspaceShell, WorkspacePanel } from "@/components/workspace-shell";
 import { DetailDrawer } from "@/components/detail-drawer";
@@ -349,6 +351,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   const [historyStatus, setHistoryStatus] = useState("all");
   const [historyQuery, setHistoryQuery] = useState("");
   const [documentLibrary, setDocumentLibrary] = useState<DocumentLibraryItem[]>([]);
+  const [comparison,setComparison]=useState<ComparisonData | null>(null);
   const [documentQuery, setDocumentQuery] = useState("");
   const [documentAttachedFilter, setDocumentAttachedFilter] = useState("all");
   const [documentStatusFilter, setDocumentStatusFilter] = useState("all");
@@ -544,6 +547,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     appliedDocuments.current = { query: "", attached: "all", status: "all", expiry: "all", range: "all" };
     setIsConfirmOpen(false); setIsBatchConfirmOpen(false); setAttachmentError(null);
     setFinalReview(null);
+    setComparison(null);
     setSubject(buildMailSubject("")); setBody(buildMailBody("담당자"));
     setSubjectDirty(false); setBodyDirty(false); setError(null); setNotice(null);
     setSettings(null); setSettingsError(null); setSettingsLoading(false); setMailHistoryError(null); setCurrentRole(null); setSendMode(null); setPassword(""); setBusyLabel(null);
@@ -1598,6 +1602,34 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     }
   }
 
+  function compareDocuments(serial:string, company:string, selected?:string) {
+    if (!session?.access_token || busyLabel) return;
+    const scope=scopeVersion.current;
+    const token=session.access_token;
+    void runBusy("같은 시리얼의 확인서 조회 중", async()=>{
+      const q=new URLSearchParams({ q:serial, status:"success",expiry:"available",range:"all",limit:"100" });
+      const list = await apiFetch<{documents:DocumentLibraryItem[];hasMore:boolean}>("/api/documents?"+q);
+      if(scope!==scopeVersion.current)return;
+      const files=comparisonFiles(list.documents,serial,company,Date.now());
+      if(selected && !files.some(file=>file.id===selected))throw new Error("선택한 확인서의 사용 기한과 고객 정보를 다시 확인하세요.");
+      setComparison({ files, serial, company, selected, demo:preview, limited:list.hasMore,
+        read:async(doc,signal)=>{
+          if (scope!==scopeVersion.current || !doc.pdf || !files.some(file=>file===doc) || !(Date.parse(doc.expiresAt)>Date.now()))
+            throw new Error("Document unavailable");
+          const response=preview
+            ? await fetch("/demo/inspection-"+(files.indexOf(doc)%2 ? "a" : "b")+".pdf",{signal,cache:"no-store"})
+            : await fetch("/api/documents/"+encodeURIComponent(doc.id)+"/download?type=pdf&mode=preview",{
+              signal,cache:"no-store",headers:{authorization:"Bearer "+token},
+            });
+          if(!response.ok || Number(response.headers.get("content-length"))>32*1024*1024)throw new Error("PDF unavailable");
+          const data = await response.arrayBuffer();
+          if(scope!==scopeVersion.current || signal.aborted)throw new DOMException("계정이 변경되었습니다.","AbortError");
+          return data;
+        },
+      });
+    });
+  }
+
   async function resolvePdfPreview(downloadUrl: string): Promise<string|null> {
     if(preview)return null;
     if(!session?.access_token)throw new Error("로그인이 필요합니다.");
@@ -2420,7 +2452,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                 <CheckFlowPanel key={session.user.id} userId={session.user.id} showResult={false} onDocumentLock={setDocumentLocked} currentResult={latestCheckResult} preview={preview} apiClient={preview ? previewApi : undefined} accessToken={session.access_token} onResult={result=>void applyCheckResult(result)} />
                 <div className="check-columns">
                   <section className="check-results" ref={checkResults} tabIndex={-1}>
-                    {latestCheckResult ? <ResultSummary result={latestCheckResult} documentFlags={{...(documentIptablesOk === null ? {} : {iptables:documentIptablesOk}),...(documentAgentOk === null ? {} : {agent:documentAgentOk})}} /> : <div className="workspace-empty"><Search aria-hidden/><h2>점검할 시리얼을 조회하세요</h2><p>수집 결과와 확인이 필요한 항목을 이곳에서 검토할 수 있습니다.</p></div>}
+                    {latestCheckResult ? <ResultSummary result={latestCheckResult} onCompare={()=>compareDocuments(latestCheckResult.serial,latestCheckResult.companyName)} documentFlags={{...(documentIptablesOk === null ? {} : {iptables:documentIptablesOk}),...(documentAgentOk === null ? {} : {agent:documentAgentOk})}} /> : <div className="workspace-empty"><Search aria-hidden/><h2>점검할 시리얼을 조회하세요</h2><p>수집 결과와 확인이 필요한 항목을 이곳에서 검토할 수 있습니다.</p></div>}
                   </section>
                   <aside className="report-config" id="report-options" ref={reportConfig} tabIndex={-1} aria-label="확인서 설정">{latestCheckResult ? <>
                   <Panel title="확인서 설정" action={<Button variant="ghost" size="sm"
@@ -2940,6 +2972,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                 onStatusFilterChange={setDocumentStatusFilter}
                 onSearch={() => void loadDocumentLibrary()}
                 onResolvePdfPreview={resolvePdfPreview}
+            onCompare={doc=>compareDocuments(doc.serial,doc.companyName,doc.id)}
                 onDownload={(url, fileName) => void downloadGeneratedDocument(url, fileName)}
                 onPreviewPdf={(url) => void previewGeneratedPdf(url)}
                 onUseForMail={setReviewLibraryItem}
@@ -2970,6 +3003,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
         </WorkspaceShell>
       )}
 
+      {comparison && <InspectionComparison data={comparison} onClose={()=>setComparison(null)} />}
       <Dialog open={reviewPdf !== null && Boolean(latestCheckResult)} onOpenChange={open=>{if(!open)setReviewPdf(null);}}>
         <DialogContent className="max-h-[90dvh] overflow-auto sm:max-w-lg">
           <DialogHeader>
@@ -3029,7 +3063,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
         </DialogContent>
       </Dialog>
       <Dialog open={isConfirmOpen} onOpenChange={setIsConfirmOpen}>
-        <DialogContent className="record-drawer mail-review flex flex-col overflow-y-auto p-6">
+        <DialogContent className="record-drawer mail-review inset-y-0 right-0 left-auto flex translate-x-0 translate-y-0 flex-col overflow-y-auto p-6">
           <DialogHeader>
             <p className="text-sm font-medium text-primary">최종 확인</p>
             <DialogTitle className="text-xl">Zendesk 티켓 생성 전 내용을 확인하세요</DialogTitle>
