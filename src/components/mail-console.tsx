@@ -3065,7 +3065,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             </WorkspacePanel>
             {currentRole === "admin" && session?.access_token ? (
               <WorkspacePanel activeValue={activeTab} value="admin">
-                <AdminConsole key={session.user.id} accessToken={session.access_token} apiClient={preview ? previewApi : undefined} />
+                <AdminConsole key={session.user.id} userId={session.user.id} accessToken={session.access_token} apiClient={preview ? previewApi : undefined} />
               </WorkspacePanel>
             ) : null}
         </WorkspaceShell>

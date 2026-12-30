@@ -106,6 +106,7 @@ type AdminOverview = {
 };
 
 type AdminConsoleProps = {
+  userId: string;
   accessToken: string;
   apiClient?: PreviewApi;
 };
@@ -196,7 +197,7 @@ type AdminDetail =
 const sectionNames: Record<AdminSection, string> = { audit: "감사 로그", sends: "발송 이력", documents: "문서 이력", users: "사용자 · 초대" };
 const pageSize = 15;
 
-export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
+export function AdminConsole({ userId, accessToken, apiClient }: AdminConsoleProps) {
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [monitorOpen,setMonitorOpen]=useState(true);
   const [probe,setProbe]=useState<ZendeskProbe>({state:"loading",available:0,total:0});
@@ -395,7 +396,7 @@ export function AdminConsole({ accessToken, apiClient }: AdminConsoleProps) {
         {!monitorOpen && <Button type="button" variant="ghost" className="min-h-10" onClick={() => void loadOverview()} disabled={busy}><RefreshCw className={busy ? "animate-spin" : ""} aria-hidden />새로고침</Button>}
       </div>
 
-      <AdminMonitor active={monitorOpen} key={accessToken} accessToken={accessToken} apiClient={apiClient} probe={probe} onRecord={goToRecord}/>
+      <AdminMonitor userId={userId} active={monitorOpen} key={accessToken} accessToken={accessToken} apiClient={apiClient} probe={probe} onRecord={goToRecord}/>
       {!monitorOpen && <>
       {diagnosticFilter && <div className="mon-record-note"><span>장애 진단에서 선택한 기록입니다.</span><Button type="button" variant="outline" onClick={()=>setMonitorOpen(true)}>모니터링으로 돌아가기</Button></div>}
       <div>

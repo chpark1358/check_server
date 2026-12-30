@@ -102,7 +102,6 @@ function setup({role="admin",failed="",rows=1}={}){
   },
   "@/lib/server/rate-limit":{enforceRateLimit:async()=>{business++}},
   "@/lib/server/document-converter":{isPdfConverterEnabled:()=>true},
-  "@/lib/server/solution-auth":{readSolutionSessionFromRequest:()=>{throw Error("login")}},
   "@/lib/server/google-oauth":{getGoogleConnectionStatus:async()=>({status:"connected",accountEmail:"do-not-export@example.invalid"})},
   "@/lib/env":{isRealZendeskSendAllowed:()=>false},
   "@/lib/admin-monitor":monitor,
@@ -113,7 +112,7 @@ test("permission and input validation precede business logic; no writes or retur
  for(const role of ["viewer","operator"]){const h=setup({role});await assert.rejects(h.run(),/denied/);assert.equal(h.count(),0);assert.equal(h.calls.length,0)}
  const h=setup();await assert.rejects(h.run("999"));assert.equal(h.calls.length,0);
  const ok=await h.run();assert.equal(ok.headers.get("Cache-Control"),"private, no-store");
- assert.equal(h.calls.length,3);assert.equal(ok.data.monitor.services.crm,"sign-in");assert.equal(ok.data.monitor.docs.failureRate,100);
+ assert.equal(h.calls.length,3);assert.equal(ok.data.monitor.services.crm,"unknown");assert.equal(ok.data.monitor.docs.failureRate,100);
  assert.doesNotMatch(JSON.stringify(ok.data),/do-not-export|@|credential|user_id/);
  for(const c of h.calls){assert.doesNotMatch(c.fields,/email|subject|serial|recipient|summary|password|token|company_name/);assert.equal(c.end,499);assert.equal(c.since,ok.data.monitor.since)}
 });

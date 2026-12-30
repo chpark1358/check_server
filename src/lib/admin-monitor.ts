@@ -11,7 +11,7 @@ export type SendSignal = {id:string; created_at:string; status:string; auto_solv
 export type Evidence<T> = {rows:T[]; total:number|null; complete:boolean};
 export type SourceData = {audit:Evidence<AuditSignal>;documents:Evidence<DocumentSignal>;sends:Evidence<SendSignal>};
 export type ConnectionFacts = {
-  sendAllowed:boolean; crm:"unset"|"session"|"sign-in"; pdf:boolean;
+  sendAllowed:boolean; crm:"unset"|"session"|"sign-in"|"unknown"; pdf:boolean;
   google:"connected"|"disconnected"|"reauth_required"|"unavailable"|"unconfigured"; databaseMs:number;
 };
 export type ZendeskProbe = {state:"loading"|"ready"|"partial"|"unavailable"|"error"|"unset";available:number;total:number;verifiedAt?:string};

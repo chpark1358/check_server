@@ -103,6 +103,7 @@ test("profile lookup failure is fail-closed even with trusted admin metadata", a
 const routes = [
   ["admin/invitations", "POST", "admin"], ["admin/overview", "GET", "admin"],
   ["admin/monitor", "GET", "admin"], ["user/batch-key", "GET", "operator"],
+  ["solution/session", "GET", "admin"],
   ["documents", "GET", "operator"], ["documents/check-report", "POST", "operator"],
   ["documents/[id]/download", "GET", "operator"], ["documents/[id]/retry-pdf", "POST", "operator"],
   ["engineer-signatures", "GET", "operator"], ["engineer-signatures", "POST", "admin"],
@@ -139,7 +140,7 @@ async function deniedRoute(path, method, role, token) {
   assert.equal(h.calls.some(call => call[0] === "from" && call[1] !== "profiles"), false);
 }
 
-test("all 33 protected API actions reject anonymous callers before body parsing, DB or external effects", async () => {
+test("all 34 protected API actions reject anonymous callers before body parsing, DB or external effects", async () => {
   for (const [path, method] of routes) await deniedRoute(path, method, "admin", null);
 });
 

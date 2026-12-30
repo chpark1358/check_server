@@ -5,8 +5,9 @@ import { Activity, ChevronRight, CircleAlert, CircleCheck, Copy, Loader2, Refres
 import { Button } from "@/components/ui/button";
 import type { PreviewApi } from "@/lib/preview/api";
 import { diagnosticRules, type MonitorReport, type Period, type Source, type ZendeskProbe } from "@/lib/admin-monitor";
+import { observeCrmSession } from "@/lib/browser/crm-session-observer";
 
-type Props={active:boolean;accessToken:string;apiClient?:PreviewApi;probe:ZendeskProbe;onRecord:(source:Source,id:string)=>void};
+type Props={userId:string;active:boolean;accessToken:string;apiClient?:PreviewApi;probe:ZendeskProbe;onRecord:(source:Source,id:string)=>void};
 const names:Record<Source,string>={audit:"감사 로그",documents:"문서 이력",sends:"발송 이력"};
 const windows:Record<Period,string>={"1":"24시간","7":"7일","30":"30일"};
 const sources:Source[]=["audit","documents","sends"];
@@ -16,7 +17,42 @@ const number=(n:number)=>n.toLocaleString("ko-KR");
 const topics={check:"CRM 조회",pdf:"PDF 변환",send:"실제 티켓 처리"};
 const modes=["check","pdf","send"] as const;
 
-export function AdminMonitor({active,accessToken,apiClient,probe,onRecord}:Props){
+type CrmProbe = "checking" | "session" | "sign-in" | "unset" | "unknown";
+const crmLabels: Record<CrmProbe,string> = {
+  checking: "확인 중", session: "세션 유효", "sign-in": "로그인 필요", unset: "설정 필요", unknown: "상태 확인 실패",
+};
+
+function useCrmProbe(active:boolean, userId:string, accessToken:string, reload:number, days:Period) {
+  const [status,setStatus]=useState<CrmProbe>("checking");
+  useEffect(()=>{
+    if (!active) return;
+    let controller: AbortController | undefined;
+    let disposed = false;
+    // Browser storage only signals when to recheck. Never infer validity from it.
+    const observer = observeCrmSession(userId, () => {
+      controller?.abort();
+      const current = new AbortController();
+      controller = current;
+      const timeout = window.setTimeout(()=>current.abort(), 10000);
+      setStatus("checking");
+      void fetch("/api/solution/session", {
+        signal:current.signal, cache:"no-store", credentials:"same-origin",
+        headers:{authorization:"Bearer "+accessToken},
+      }).then(async response => {
+        if (!response.ok) throw new Error("CRM session check unavailable");
+        const result = await response.json();
+        if (!result.ok || !["session","sign-in","unset"].includes(result.status)) throw new Error("Invalid session response");
+        if (!disposed && controller===current) setStatus(result.status);
+      }).catch(()=>{
+        if (!disposed && controller===current) setStatus("unknown");
+      }).finally(()=>window.clearTimeout(timeout));
+    });
+    return ()=>{disposed=true;observer.stop();controller?.abort();};
+  },[active,userId,accessToken,reload,days]);
+  return status;
+}
+
+export function AdminMonitor({userId,active,accessToken,apiClient,probe,onRecord}:Props){
   const [days,setDays]=useState<Period>("1");
   const [auto,setAuto]=useState(false);
   const [reload,setReload]=useState(0);
@@ -28,6 +64,7 @@ export function AdminMonitor({active,accessToken,apiClient,probe,onRecord}:Props
   const [filter,setFilter]=useState<Source|"all">("all");
   const live=useRef(0);
   const refresh=()=>setReload(n=>n+1);
+  const crmStatus=useCrmProbe(active && !apiClient,userId,accessToken,reload,days);
   useEffect(()=>{
     if(!active)return;
     const controller=new AbortController(), version=++live.current;
@@ -104,7 +141,7 @@ export function AdminMonitor({active,accessToken,apiClient,probe,onRecord}:Props
         const c=report.coverage[k];return names[k]+(c.total===null?" 조회 실패":" "+c.count+" / "+c.total+"건 확인");
       }).join(" · ")}. 자료별 최신 2,500건까지만 집계합니다. 누락된 자료의 지표는 확정하지 않습니다. 기간을 줄이거나 다시 조회하세요.</p>}
       <Summary report={report}/>
-      <Connections report={report} probe={probe} latency={latency} demo={!!apiClient}/>
+      <Connections crmStatus={apiClient ? report.services.crm : crmStatus} report={report} probe={probe} latency={latency} demo={!!apiClient}/>
       <div className="mon-columns">
         <section className="mon-card mon-issues">
           <header><h3>장애 진단</h3>
@@ -162,13 +199,13 @@ function Summary({report:r}:{report:MonitorReport}) {
     <dt>{title}</dt><dd>{complete?value:"집계 보류"}</dd><small>{complete?hint:"자료가 일부 누락됐습니다."}</small></div>)}</dl>;
 }
 
-function Connections({report:r,probe,latency,demo}:{report:MonitorReport;probe:ZendeskProbe;latency:number|null;demo:boolean}){
+function Connections({crmStatus,report:r,probe,latency,demo}:{crmStatus:CrmProbe;report:MonitorReport;probe:ZendeskProbe;latency:number|null;demo:boolean}){
   const s=r.services;
   const conn={connected:"계정 연결됨",unconfigured:"설정 필요",disconnected:"연결 전",reauth_required:"재인증 필요",unavailable:"상태 확인 실패"};
   const zd={ready:"조회 가능",partial:"일부 제한",loading:"확인 중",error:"조회 실패",unset:"설정 필요",unavailable:"조회 실패"};
   const services=[
     ["Supabase",r.partial?"집계 확인 필요":"조회 성공","DB 왕복 "+duration(s.databaseMs),!r.partial],
-    ["CRM",s.crm==="unset"?"설정 필요":s.crm==="session"?"세션 유효":"로그인 필요",r.checks.lastSuccess?"최근 성공 "+kst(r.checks.lastSuccess):"기간 내 성공 미확인",s.crm==="session"],
+    ["CRM",crmLabels[crmStatus],r.checks.lastSuccess?"최근 성공 "+kst(r.checks.lastSuccess):"기간 내 성공 미확인",crmStatus==="session"],
     ["Zendesk",zd[probe.state],probe.total?"조회 권한 "+probe.available+" / "+probe.total+(probe.verifiedAt&&Number.isFinite(Date.parse(probe.verifiedAt))?" · "+kst(probe.verifiedAt).slice(-5):""):"아래 연결 상태 참조",probe.state==="ready"],
     ["Google 시트",conn[s.google],"저장된 연결 기준",s.google==="connected"],
     ["PDF 변환",s.pdf?"설정 확인":"설정 필요","재시도 완료 "+r.checks.retries+" · 실패 "+r.checks.retryFailed,s.pdf],

@@ -5,7 +5,6 @@ import { enforceRateLimit } from "@/lib/server/rate-limit";
 import { getGoogleConnectionStatus } from "@/lib/server/google-oauth";
 import { isRealZendeskSendAllowed } from "@/lib/env";
 import { isPdfConverterEnabled } from "@/lib/server/document-converter";
-import { readSolutionSessionFromRequest } from "@/lib/server/solution-auth";
 import { aggregateMonitor, durationWindow, monitoredActions, type AuditSignal, type DocumentSignal,
   type Evidence, type SendSignal, type ConnectionFacts, type Source } from "@/lib/admin-monitor";
 
@@ -49,11 +48,8 @@ export function GET(request: NextRequest){
     await enforceRateLimit("admin-monitor:"+auth.user.id,30,60000);
     const now=Date.now(), bounds=durationWindow(period,now);
     const googleStatus=getGoogleConnectionStatus("admin").then(r=>r.status).catch(()=>"unavailable" as const);
-    let crm:ConnectionFacts["crm"]="unset";
-    if(process.env.SOLUTION_API_BASE_URL?.trim()){
-      try{readSolutionSessionFromRequest(request,auth.user.id);crm="session";}
-      catch{crm="sign-in";}
-    }
+    // Cookie validity is checked separately on the CRM cookie path.
+    const crm:ConnectionFacts["crm"]=process.env.SOLUTION_API_BASE_URL?.trim() ? "unknown" : "unset";
     const start=performance.now();
     const [audit,documents,sends]=await Promise.all([
       readWindow<AuditSignal>(auth.supabase,"audit",bounds),
