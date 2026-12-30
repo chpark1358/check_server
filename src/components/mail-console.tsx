@@ -5,6 +5,7 @@ import { ChangeEvent, FormEvent, useEffect, useMemo, useRef, useState } from "re
 import type { ReactNode } from "react";
 import { createBrowserSupabaseClient } from "@/lib/supabase/client";
 import { observePersistedSession } from "@/lib/supabase/session-observer";
+import { invitationProblem, needsInitialPassword } from "@/lib/supabase/invite-setup";
 import { clearCrmSession } from "@/lib/browser/crm-storage";
 import { cacheCustomerMappingSnapshot, readCustomerMappingsSnapshot, saveCustomerMappings, type CustomerMailMapping } from "@/lib/browser/customer-mapping-save";
 import { normalizeActiveEngineerName } from "@/lib/engineer-roster";
@@ -342,6 +343,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState<string | null>(clientState.error);
+  const [inviteProblem, setInviteProblem] = useState<string | null>(null);
   const [settings, setSettings] = useState<ZendeskSettings | null>(null);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [settingsLoading, setSettingsLoading] = useState(false);
@@ -494,9 +496,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       isBatchSendEligible(item, activeBatchSendMode),
   );
   const batchFailedCount = batchItems.filter((item) => item.status === "failed").length;
-  const requiresPasswordSetup =
-    Boolean(session) &&
-    (session?.user?.user_metadata as Record<string, unknown> | undefined)?.password_set === false;
+  const requiresPasswordSetup = needsInitialPassword(session);
   const rawServerModel = normalizeServerModelText(latestCheckResult?.system.serverModel || latestCheckResult?.hardwareType);
   const inferredServerModel = inferDocumentServerModel(rawServerModel);
   const serverModelOptions = buildServerModelOptions(rawServerModel, inferredServerModel);
@@ -505,6 +505,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     event.preventDefault();
     if(signingOut.current){setAuthError("로그아웃 정리 중입니다. 잠시 후 다시 로그인하세요.");return;}
     setAuthError(null);
+    setInviteProblem(null);
 
     if (!supabase) {
       setAuthError("로그인 인증 클라이언트 설정이 필요합니다.");
@@ -1001,10 +1002,30 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   },[session?.user.id,currentRole]);
   useEffect(()=>{
     let active=true;
+    function checkInvitationReturn() {
+      if (preview) return;
+      const url = new URL(window.location.href);
+      const issue = invitationProblem(url);
+      if (!issue) return;
+      setInviteProblem(issue);
+      // Do not echo provider text or keep failed login parameters in browser history.
+      for (const key of ["error", "error_description", "error_code", "type", "access_token", "refresh_token", "token_hash", "code"]) {
+        url.searchParams.delete(key);
+      }
+      window.history.replaceState(window.history.state, "", url.pathname + url.search);
+    }
     async function initialize(nextSession:Session|null){
       if(!active)return;
       if(signingOut.current && nextSession)return;
+      checkInvitationReturn();
       const id=nextSession?.user.id??null;setSession(nextSession);setRestoringSession(false);setAuthError(null);
+      // An invited user must finish setup before any role-specific reads or preference writes.
+      // Do not mark this account initialized until Supabase publishes the saved password flag.
+      if (needsInitialPassword(nextSession)) {
+        if (initializedUser.current !== null) resetWorkspace();
+        initializedUser.current = null;
+        return;
+      }
       if(initializedUser.current===id){if(nextSession)allowedTokens.current.add(nextSession.access_token);return;}
       resetWorkspace();initializedUser.current=id;
       if(!nextSession)return;
@@ -1034,7 +1055,11 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     if(preview){void initialize(previewSession);return()=>{active=false;initializedUser.current=null;scopeVersion.current+=1;historyExportRequest.current?.abort();scheduleRequest.current?.abort();googleConnectionRequest.current?.abort();};}
     if(!supabase)return;
     const stop = observePersistedSession(supabase.auth, (nextSession) => { void initialize(nextSession); }, () => {
-      if (active) { setRestoringSession(false); setAuthError("저장된 로그인 정보를 확인하지 못했습니다. 연결을 확인한 뒤 다시 로그인하세요."); }
+      if (active) {
+        checkInvitationReturn();
+        setRestoringSession(false);
+        setAuthError("저장된 로그인 정보를 확인하지 못했습니다. 연결을 확인한 뒤 다시 로그인하세요.");
+      }
     });
     return()=>{active=false;initializedUser.current=null;scopeVersion.current+=1;historyExportRequest.current?.abort();scheduleRequest.current?.abort();googleConnectionRequest.current?.abort();stop();};
     // Account identity owns draft initialization; token refresh does not reset work.
@@ -2448,6 +2473,24 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     value === null ? [] : [label + " · 수집 " + collectedServiceText(latestCheckResult, key, latestCheckResult?.flags[key]) + " → 문서 " + (value ? "정상" : "이상")]
   );
 
+  if (!restoringSession && session && inviteProblem) {
+    return <main className="ops-console min-h-screen bg-background text-foreground">
+      <div className="login-workspace"><div className="mx-auto mt-16 max-w-md space-y-4 px-5">
+        <h1 className="text-xl font-semibold">메일 인증을 완료하지 못했습니다</h1>
+        <p role="alert" className="text-sm leading-6">{inviteProblem}</p>
+        <p className="text-sm text-muted-foreground">이 브라우저의 기존 로그인은 유지됩니다.</p>
+        <Button onClick={() => setInviteProblem(null)}>기존 계정으로 돌아가기</Button>
+      </div></div>
+    </main>;
+  }
+
+  if (!restoringSession && session && supabase && requiresPasswordSetup) {
+    return <main className="ops-console min-h-screen bg-background text-foreground">
+      <PasswordSetupDialog key={session.user.id} open supabase={supabase} email={session.user.email}
+        onSignOut={() => void signOut()} signOutError={error} />
+    </main>;
+  }
+
   // Keep the operational panels unmounted until the server grants access.
   if (!restoringSession && session && (!currentRole || currentRole === "viewer")) {
     return <main className="ops-console min-h-screen bg-background text-foreground">
@@ -2495,6 +2538,11 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                     onChange={(event) => setPassword(event.target.value)}
                   />
                 </div>
+                {inviteProblem ? (
+                  <UIAlert variant="destructive">
+                    <AlertDescription>{inviteProblem}</AlertDescription>
+                  </UIAlert>
+                ) : null}
                 {authError ? (
                   <UIAlert variant="destructive">
                     <AlertDescription>{authError}</AlertDescription>
@@ -2504,6 +2552,10 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                   {authPending ? "처리 중…" : "로그인"}<ArrowRight aria-hidden/>
                 </Button>
                 <p className="text-xs leading-relaxed text-muted-foreground">로그인은 이 브라우저의 현재 사이트 주소에서 유지됩니다. 공용 기기에서는 사용 후 로그아웃하세요.</p>
+                {!inviteProblem && <details className="text-sm">
+                  <summary className="cursor-pointer font-medium">초대 메일을 눌러도 로그인 화면이 보이나요?</summary>
+                  <p className="mt-2 leading-6 text-muted-foreground">최신 초대 메일의 링크를 열면 인증 후 비밀번호 설정 화면이 표시됩니다. 링크가 만료됐거나 계속 이 화면이 보이면 관리자에게 새 초대를 요청해 주세요.</p>
+                </details>}
               </form>
             </CardContent>
           </Card></div> : (
@@ -3242,9 +3294,6 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
         </DialogContent>
       </Dialog>
 
-      {supabase ? (
-        <PasswordSetupDialog open={requiresPasswordSetup} supabase={supabase} />
-      ) : null}
     </main>
   );
 }

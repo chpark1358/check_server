@@ -114,13 +114,21 @@ function normalizeInviteRole(value: unknown): UserRole {
 }
 
 function getInviteRedirectUrl() {
-  const configured =
-    process.env.SUPABASE_AUTH_INVITE_REDIRECT_URL ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    process.env.APP_BASE_URL;
+  const configured = [
+    process.env.SUPABASE_AUTH_INVITE_REDIRECT_URL,
+    process.env.NEXT_PUBLIC_APP_URL,
+    process.env.APP_BASE_URL,
+  ].map(value => value?.trim()).find(Boolean);
 
   if (configured) {
     return configured;
+  }
+
+  // Generated deployment URLs may require Vercel SSO. Use a stable, server-owned
+  // domain for production invitations, never the request Host or a client-supplied URL.
+  if (process.env.VERCEL_ENV === "production") {
+    const domain = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim();
+    return domain ? `https://${domain}/` : "https://check-server-site.vercel.app/";
   }
 
   if (process.env.VERCEL_URL) {
