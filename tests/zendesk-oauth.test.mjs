@@ -727,3 +727,44 @@ test("parallel serial search errors cannot produce partial success",async()=>{
   await assert.rejects(f.load("../src/lib/server/zendesk.ts").matchZendeskOrganizations("Example","LO00001001"),{status:429});
   assert.equal(f.calls.filter(c=>c.url.endsWith("organizations/1.json")).length,0);
 });
+
+function matchRoute({issue=null,deny=false,failedLookup=false,blockUsers=false,empty=false}={}){
+  const events=[];
+  const fake={
+    "@/lib/server/api":{ApiError,assertNonEmptyString:v=>v,apiOk:(_id,payload)=>payload,withApiHandler:(_req,f)=>f("sample"),
+      requireRole:async(_req,_id,role)=>{assert.equal(role,"operator");events.push("role");if(deny)throw Error("forbidden");return {user:{id:"operator"}};}},
+    "@/lib/server/request-timing":{measureTiming:async(_n,fn)=>fn()},
+    "@/lib/server/rate-limit":{enforceRateLimit:async(scope,count,ms)=>{events.push(scope);assert.equal(count,30);assert.equal(ms,60000);if(blockUsers&&scope.startsWith("zendesk-users:"))throw new ApiError(429,"RATE_LIMITED","limited");}},
+    "@/lib/server/zendesk":{
+      matchZendeskOrganizations:async()=>{events.push("org");return {match:issue?null:orgA,organizations:[orgA],issue,mode:"serial",serial:"LO00001001"};},
+      getZendeskUsersByOrganization:async id=>{events.push("users:"+id);if(failedLookup)throw new ApiError(403,"FORBIDDEN","denied");return empty?[]:[{id:"2"}];}
+    }
+  };
+  const mod={};
+  const code=ts.transpileModule(readFileSync(new URL("../src/app/api/zendesk/organizations/route.ts",import.meta.url),"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+  vm.runInNewContext(code,{exports:mod,require:id=>fake[id]});
+  return {events,get:(both=true)=>mod.GET({nextUrl:new URL("https://site.invalid/api/zendesk/organizations?query=sample&serial=LO00001001&autoMatch=true&organizationId=98765"+(both?"&includeUsers=true":""))})};
+}
+
+test("opt-in recipient lookup reuses the server match only; user and org quotas each apply once",async()=>{
+  for(const empty of [true,false]){
+    const run=matchRoute({empty});const body=await run.get();
+    assert.equal(body.users.length,empty?0:1);assert.equal(body.matchedOrganization.id,1);
+    assert.deepEqual(run.events,["role","zendesk-organizations:operator","org","zendesk-users:operator","users:1"]);
+  }
+  const legacy=matchRoute();assert.equal("users" in await legacy.get(false),false);
+  assert.deepEqual(legacy.events,["role","zendesk-organizations:operator","org"]);
+});
+test("missing, duplicate, conflicting or incomplete matches never query a recipient",async()=>{
+  for(const issue of ["missing","conflict","incomplete","duplicate"]){
+    const run=matchRoute({issue});const body=await run.get();
+    assert.equal(body.matchIssue,issue);assert.equal(body.matchedOrganization,null);assert.equal("users" in body,false);
+    assert.deepEqual(run.events,["role","zendesk-organizations:operator","org"]);
+  }
+});
+test("role, rate limit and directory errors interrupt automatic selection",async()=>{
+  const denied=matchRoute({deny:true});await assert.rejects(denied.get(),/forbidden/);assert.deepEqual(denied.events,["role"]);
+  const limited=matchRoute({blockUsers:true});await assert.rejects(limited.get(),{code:"RATE_LIMITED"});
+  assert.ok(!limited.events.some(x=>x.startsWith("users:")));
+  await assert.rejects(matchRoute({failedLookup:true}).get(),{code:"FORBIDDEN"});
+});

@@ -1086,6 +1086,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
 
     const serial = extractSerialQuery(searchText);
     await runBusy(serial ? "시리얼 기준 조직 검색 중" : "조직 검색 중", async () => {
+      const target = targetVersion.current, request = recipientVersion.current;
       const response = serial
         ? await apiFetch<{
             organizations: Organization[];
@@ -1093,12 +1094,14 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             matchMode: "serial" | "company";
             matchIssue?: string | null;
             serial: string | null;
+            users?: ZendeskUser[];
           }>(
-            `/api/zendesk/organizations?query=${encodeURIComponent(searchText)}&serial=${encodeURIComponent(serial)}&autoMatch=true`,
+            `/api/zendesk/organizations?query=${encodeURIComponent(searchText)}&serial=${encodeURIComponent(serial)}&autoMatch=true&includeUsers=true`,
           )
         : await apiFetch<{ organizations: Organization[] }>(
             `/api/zendesk/organizations?query=${encodeURIComponent(searchText)}`,
           );
+      if(target !== targetVersion.current || request !== recipientVersion.current)return;
       setOrganizations(response.organizations);
       const matchedOrganization =
         "matchedOrganization" in response && isOrganization(response.matchedOrganization)
@@ -1110,7 +1113,8 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       }
       if (matchedOrganization) {
         setOrgMatchStatus(`Serial 검색 성공: ${serial}`);
-        await selectOrganization(matchedOrganization);
+        const users = "users" in response && Array.isArray(response.users) ? response.users : undefined;
+        await selectOrganization(matchedOrganization, undefined, users);
         return;
       }
       setOrgMatchStatus(
@@ -1125,7 +1129,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     });
   }
 
-  async function selectOrganization(org: Organization, fromCheck?: { serial: string; companyName: string }) {
+  async function selectOrganization(org: Organization, fromCheck?: { serial: string; companyName: string }, loadedUsers?: ZendeskUser[]) {
     const previousSerial = latestCheckResult?.serial || generatedDocument?.serial || "";
     const orgSerial = getOrgSerial(org);
     const changingOrg = selectedOrg && String(org.id) !== String(selectedOrg.id);
@@ -1165,16 +1169,17 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     setUsers([]);
 
     await runBusy("요청자 조회 중", async () => {
-      const response = await apiFetch<{ users: ZendeskUser[] }>(
+      // An empty directory is also a completed read. Keep the manual/legacy path fresh.
+      const directory = loadedUsers ?? (await apiFetch<{ users: ZendeskUser[] }>(
         `/api/zendesk/users?organizationId=${encodeURIComponent(String(org.id))}`,
-      );
+      )).users;
       if(target!==targetVersion.current || request!==recipientVersion.current) return;
-      setUsers(response.users);
-      const firstUser = response.users.find((user) => user.email) ?? null;
+      setUsers(directory);
+      const firstUser = directory.find((user) => user.email) ?? null;
       if (switchCustomer) {
         const cached = mailDrafts.current.get(String(org.id));
         const restoredUser = cached?.requesterEmail
-          ? response.users.find(user => user.email === cached.requesterEmail) : null;
+          ? directory.find(user => user.email === cached.requesterEmail) : null;
         const nextUser = restoredUser || firstUser;
         setRequesterEmail(nextUser?.email ?? "");
         setRequesterName(nextUser?.name ?? "");
@@ -1239,17 +1244,19 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       return;
     }
 
-    await runBusy("조직 자동 매칭 중", async () => {
+    const lookupVersion = recipientVersion.current;
+    await runBusy("조직·수신자 자동 매칭 중", async () => {
       const response = await apiFetch<{
         organizations: Organization[];
         matchedOrganization: Organization | null;
         matchMode: "serial" | "company";
         matchIssue?: string | null;
         serial: string | null;
+        users?: ZendeskUser[];
       }>(
-        `/api/zendesk/organizations?query=${encodeURIComponent(companyName || serial)}&serial=${encodeURIComponent(serial)}&autoMatch=true`,
+        `/api/zendesk/organizations?query=${encodeURIComponent(companyName.length>=2 ? companyName : serial)}&serial=${encodeURIComponent(serial)}&autoMatch=true&includeUsers=true`,
       );
-      if(target!==targetVersion.current)return;
+      if(target!==targetVersion.current || lookupVersion!==recipientVersion.current)return;
       setOrganizations(response.organizations);
       if (response.matchIssue) {
         setOrgMatchStatus(serialIssueMessage(response.matchIssue));
@@ -1261,9 +1268,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             ? `Serial 자동 매칭 성공: ${serial}`
             : `회사명 후보에서 Serial 매칭 성공: ${serial}`,
         );
-        await selectOrganization(response.matchedOrganization, {serial: result.serial, companyName: result.companyName});
-        if(target!==targetVersion.current)return;
-        setMatchedSerial(normalizeSerialForCompare(result.serial));
+        await selectOrganization(response.matchedOrganization, {serial: result.serial, companyName: result.companyName}, response.users);
         return;
       }
       setOrgMatchStatus(
