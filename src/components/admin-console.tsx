@@ -324,7 +324,7 @@ export function AdminConsole({ userId, accessToken, apiClient }: AdminConsolePro
         body: JSON.stringify({ email, role: inviteRole, displayName: inviteName }),
       }, apiClient);
       if (version !== sessionVersion.current) return;
-      setNotice(`${email} 주소로 초대 메일을 발송했습니다.`);
+      setNotice(`${email} 주소로 초대 메일을 발송했습니다. 가장 최근 메일에서 링크를 열고 비밀번호를 설정하도록 안내해 주세요.`);
       setInviteEmail(""); setInviteName(""); setInviteRole("viewer"); setConfirmAdminInvite(false); setInviteOpen(false);
       await loadOverview();
     });
@@ -458,6 +458,7 @@ export function AdminConsole({ userId, accessToken, apiClient }: AdminConsolePro
           <div className="space-y-2"><Label>역할</Label><Select value={inviteRole} disabled={busy} onValueChange={value => { setInviteRole((value as UserRole | null) || "viewer"); setConfirmAdminInvite(false); }}><SelectTrigger className="min-h-11 w-full" aria-label="초대 역할"><SelectValue>{roleLabels[inviteRole]}</SelectValue></SelectTrigger><SelectContent><SelectItem value="viewer">조회자</SelectItem><SelectItem value="operator">운영자</SelectItem><SelectItem value="admin">관리자</SelectItem></SelectContent></Select><p className="text-xs leading-relaxed text-muted-foreground">조회자: 기록 열람 · 운영자: 점검과 발송 · 관리자: 사용자 초대와 운영 설정 관리</p></div>
           {inviteRole === "admin" && <label className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900"><input type="checkbox" className="mt-0.5 size-4" checked={confirmAdminInvite} disabled={busy} onChange={event => setConfirmAdminInvite(event.target.checked)} /><span>관리자 권한으로 초대합니다. 사용자 초대와 운영 설정 변경 권한을 부여하는 것을 확인했습니다.</span></label>}
           <div className="rounded-lg bg-muted/50 px-4 py-3 text-sm"><p className="font-medium break-all">{inviteEmail.trim() || "초대 이메일을 입력하세요"}</p><p className="mt-1 text-muted-foreground">부여 역할: {roleLabels[inviteRole]}</p></div>
+          {!apiClient && <p className="text-xs leading-5 text-muted-foreground">인증 링크에는 유효시간이 있습니다. 초대 대기 중인 팀원에게 다시 보낼 때는 기존 이메일과 역할을 확인하고 가장 최근 메일만 사용하도록 안내하세요.</p>}
           {apiClient && <p className="text-xs text-muted-foreground">가상 데이터 화면에서는 실제 초대 메일을 발송하지 않습니다.</p>}
           <div className="flex gap-2 border-t pt-4"><Button type="button" variant="outline" className="min-h-11" disabled={busy} onClick={() => setInviteOpen(false)}>닫기</Button><Button type="submit" className="min-h-11 flex-1" disabled={busy || !inviteEmail.trim() || (inviteRole === "admin" && !confirmAdminInvite)}><Send aria-hidden />{busy ? "초대 중" : "초대 보내기"}</Button></div>
         </form>

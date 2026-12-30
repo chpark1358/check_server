@@ -19,9 +19,15 @@ const MIN_PASSWORD_LENGTH = 8;
 export function PasswordSetupDialog({
   open,
   supabase,
+  email,
+  onSignOut,
+  signOutError,
 }: {
   open: boolean;
   supabase: SupabaseClient;
+  email?: string;
+  onSignOut: () => void;
+  signOutError: string | null;
 }) {
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -30,6 +36,7 @@ export function PasswordSetupDialog({
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     setError(null);
 
     if (password.length < MIN_PASSWORD_LENGTH) {
@@ -62,11 +69,12 @@ export function PasswordSetupDialog({
 
   return (
     <Dialog open={open}>
-      <DialogContent className="sm:max-w-md" showCloseButton={false}>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md" showCloseButton={false}>
         <DialogHeader>
           <DialogTitle>비밀번호 설정</DialogTitle>
           <DialogDescription>
-            정기점검 자동화 사이트에 초대되었습니다. 다음 로그인을 위해 사용할 비밀번호를 설정해주세요.
+            {email && <span className="mb-1 block break-all font-medium text-foreground">{email}</span>}
+            이메일 인증을 완료했습니다. 다음 로그인에 사용할 비밀번호를 설정해 주세요.
           </DialogDescription>
         </DialogHeader>
         <form className="space-y-4" onSubmit={handleSubmit}>
@@ -95,13 +103,16 @@ export function PasswordSetupDialog({
               required
             />
           </div>
-          {error ? (
+          {error || signOutError ? (
             <Alert variant="destructive">
-              <AlertDescription>{error}</AlertDescription>
+              <AlertDescription>{error || signOutError}</AlertDescription>
             </Alert>
           ) : null}
           <Button type="submit" className="w-full" disabled={busy}>
             {busy ? "저장 중…" : "비밀번호 설정"}
+          </Button>
+          <Button type="button" variant="ghost" className="w-full" onClick={onSignOut} disabled={busy}>
+            다른 계정으로 로그인
           </Button>
         </form>
       </DialogContent>
