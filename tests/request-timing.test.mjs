@@ -71,6 +71,30 @@ test("only successful Preview directory lookups receive bounded match diagnostic
   assert.equal((await timing.withSearchTiming(true,async()=>response(),"match")).headers.has("Server-Timing"),false);
 }));
 
+test("Redis transport counts and durations are request-local and only visible on successful Preview matches", async () =>
+  withEnv({ VERCEL_ENV: "preview" }, async () => {
+    const run = (count, scope = "match", status = 200) => timing.withSearchTiming(true, async () => {
+      for (let n = 0; n < count; n++) {
+        const value = await timing.measureRateTransport(async () => { await sleep(2); return "not-for-headers"; });
+        assert.equal(value, "not-for-headers");
+      }
+      return new Response(null, { status });
+    }, scope);
+    const [pair, single, blocked, checkup, search] = await Promise.all([
+      run(2), run(1), run(1, "match", 429), run(1, "checkup"), run(1, "search"),
+    ]);
+    for (const [result, count] of [[pair, 2], [single, 1]]) {
+      assert.equal(result.headers.get("x-match-rate-requests"), String(count));
+      assert.ok(metrics(result).rl_http > 0);
+      assert.doesNotMatch(result.headers.get("server-timing"), /not-for-headers/);
+    }
+    process.env.VERCEL_ENV = "production";
+    for (const result of [blocked, checkup, search, await run(2)]) {
+      assert.equal(result.headers.has("x-match-rate-requests"), false);
+      assert.equal(metrics(result).rl_http, undefined);
+    }
+  }));
+
 test("checkup phase headers are scoped to successful Preview POST requests",async()=>withEnv({
   VERCEL_ENV:"preview",VERCEL_REGION:"iad1",VERCEL_GIT_COMMIT_SHA:"b".repeat(40),
 },async()=>{

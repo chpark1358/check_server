@@ -9,6 +9,7 @@ const descriptions = {
   profile: "Permission profile round trip",
   org_limit: "Organization request limit",
   user_limit: "Recipient request limit",
+  rl_http: "Cumulative rate limit HTTP client time",
   org_lookup: "Organization resolution wall time",
   candidates: "Candidate search wall time",
   by_serial: "All serial searches",
@@ -60,7 +61,11 @@ const descriptions = {
 
 type TimingName = keyof typeof descriptions;
 type QueryTimingName = Extract<TimingName, `q_${string}`>;
-type TimingState = { startedAt: number; durations: Partial<Record<TimingName, number>> };
+type TimingState = {
+  startedAt: number;
+  durations: Partial<Record<TimingName, number>>;
+  rateRequests?: number;
+};
 const context = new AsyncLocalStorage<TimingState>();
 const searchPaths = new Set(["/api/history/overview", "/api/documents", "/api/admin/overview"]);
 // Change only when deploying a measured optimization after recording its baseline.
@@ -73,7 +78,8 @@ export function isSearchTimingEnabled(request: { method?: string; nextUrl?: { pa
 export function isMatchTimingEnabled(request: {method?:string;nextUrl?:{pathname:string}}) {
   const path=request.nextUrl?.pathname;
   return process.env.VERCEL_ENV==="preview" && request.method==="GET" &&
-    (path==="/api/zendesk/organizations" || path==="/api/zendesk/users");
+    (path==="/api/zendesk/organizations" || path==="/api/zendesk/users" ||
+      /^\/api\/validation\/(?:sin1|hnd1|icn1|sfo1)$/.test(path ?? ""));
 }
 
 export function isCheckupTimingEnabled(request: { method?: string; nextUrl?: { pathname: string } }) {
@@ -85,6 +91,7 @@ export async function withSearchTiming<T extends { headers: Headers; status?: nu
 ): Promise<T> {
   if (!enabled) return action();
   const state: TimingState = { startedAt: performance.now(), durations: {} };
+  if (scope === "match" && process.env.VERCEL_ENV === "preview") state.rateRequests = 0;
   return context.run(state, async () => {
     const response = await action();
     // Only successful, authenticated preview calls receive workflow timings.
@@ -99,6 +106,9 @@ export async function withSearchTiming<T extends { headers: Headers; status?: nu
       .map(([name, description]) => `${name};dur=${state.durations[name as TimingName]!.toFixed(2)};desc="${description}"`)
       .join(", "));
     const prefix = scope === "match" ? "X-Match" : scope === "checkup" ? "X-Checkup" : "X-Search";
+    if (state.rateRequests !== undefined) {
+      response.headers.set("X-Match-Rate-Requests", String(state.rateRequests));
+    }
     const revision = process.env.VERCEL_GIT_COMMIT_SHA;
     if (revision && /^[a-f0-9]{40,64}$/i.test(revision)) response.headers.set(prefix + "-Revision", revision);
     const region = process.env.VERCEL_REGION;
@@ -121,6 +131,14 @@ export async function measureTiming<T>(name: TimingName, action: () => PromiseLi
   const startedAt = performance.now();
   try { return await action(); }
   finally { record(state, name, performance.now() - startedAt); }
+}
+
+// Count SDK transport invocations. Retries inside the HTTP client are included in elapsed time.
+export function measureRateTransport<T>(action: () => Promise<T>): Promise<T> {
+  const state = context.getStore();
+  if (state?.rateRequests === undefined) return action();
+  state.rateRequests++;
+  return measureTiming("rl_http", action);
 }
 
 export async function measureQuery<T>(name: QueryTimingName, action: () => PromiseLike<T> | T): Promise<T> {
