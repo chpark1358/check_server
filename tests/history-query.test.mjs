@@ -158,6 +158,7 @@ function makeRouteHarness(rowsByTable = {}) {
   }
   const route = loadTypescript("../src/app/api/history/overview/route.ts", {
     "@/lib/server/history-query": h,
+    "@/lib/server/customer-mappings": {loadCustomerMappings: async () => ({mappings:[]})},
     "@/lib/server/ticket-send-state": loadTypescript("../src/lib/server/ticket-send-state.ts"),
     "@/lib/cc-recipients": loadTypescript("../src/lib/cc-recipients.ts"),
     "@/lib/server/api": {
@@ -338,4 +339,48 @@ test("generated per-table predicates select exactly the remaining global suffix 
       assert.deepEqual(actual, ordered.slice(index + 1));
     }
   }
+});
+
+test("customer history binds a normalized exact serial and account even without a search term",()=>{
+  const a=parse({range:"all",customerSerial:"00001234"});
+  const cursor=h.createHistoryCursor(a,{createdAt:"2026-10-14T15:10:00.000001+00:00",type:"mail",id:id(9)},KEY);
+  assert.equal(a.filters.customerSerial,"LO00001234");
+  assert.equal(parse({range:"all",customerSerial:"lo00001234",cursor}).filters.asOf,a.filters.asOf);
+  for(const other of ["000012345","LO1234",undefined]){
+    expectCode(()=>parse({range:"all",...(other?{customerSerial:other}:{}),cursor}),"HISTORY_CURSOR_FILTER_MISMATCH");
+  }
+  expectCode(()=>parse({range:"all",customerSerial:"LO00001234",cursor},"other"),"HISTORY_CURSOR_FILTER_MISMATCH");
+  for (const invalid of ["","12","LO1234%","LO1234,LO12345","LO1234 other"])expectCode(()=>parse({customerSerial:invalid}),"INVALID_CUSTOMER_SERIAL");
+});
+test("exact mail keys reject adjacent serials, unrelated strings and UUID-only legacy rows",()=>{
+  const q=parse({range:"all",customerSerial:"LO1234"});
+  const pattern=h.historyFilterExpression("mail",q).split('"')[1];
+  const regex=new RegExp(pattern);
+  for(const key of ["batch:dry-run:LO1234:abcd12345678:abc12","batch:real:LO1234:abcd12345678:abc12","single:LO1234:"+id(7)]){
+    assert.ok(regex.test(key));assert.equal(h.historyMailSerial(key),"LO1234");
+    assert.ok(!regex.test(key.replace("LO1234","LO12345")));
+  }
+  for(const key of [id(4),"single:LO1234:bad","LO1234","batch:LO1234","prefix-batch:real:LO1234:abcd12345678:abc12"]){
+    assert.ok(!regex.test(key));assert.equal(h.historyMailSerial(key),null);
+  }
+});
+test("owner, serial and cutoff apply to exact counts and pages; private keys are omitted",async()=>{
+  const old=process.env.SUPABASE_SERVICE_ROLE_KEY;
+  process.env.SUPABASE_SERVICE_ROLE_KEY=KEY;
+  try{
+    const {calls,invoke}=makeRouteHarness({ticket_sends:[{id:id(9),idempotency_key:"single:LO1234:"+id(3),created_at:"2026-10-14T10:00:00Z",status:"dry_run",subject:"fixture"}]});
+    const data=await invoke("range=all&customerSerial=1234&limit=20");
+    assert.equal(data.customer.serial,"LO1234");assert.equal(data.customer.lastTicket,null);
+    assert.equal(data.items[0].serial,"LO1234");
+    assert.equal(JSON.stringify(data).includes("single:LO1234:"),false);
+    for(const call of calls){
+      const t=call.url.pathname.split("/").at(-1), params=call.url.searchParams;
+      assert.equal(params.get({audit_logs:"actor_id",generated_documents:"created_by",ticket_sends:"sent_by"}[t]),"eq."+OWNER);
+      assert.equal(params.get("created_at"),"lte."+data.appliedFilters.asOf);
+      assert.ok(params.get("or").includes("LO1234"));
+      assert.equal(params.get("or").includes("%LO1234%"),false);
+    }
+    assert.ok(calls.some(call=>call.method==="HEAD"));
+    assert.ok(calls.some(call=>call.url.searchParams.get("limit")==="21"));
+  }finally{if(old===undefined)delete process.env.SUPABASE_SERVICE_ROLE_KEY;else process.env.SUPABASE_SERVICE_ROLE_KEY=old;}
 });

@@ -4,9 +4,11 @@ import type { PostgrestError, SupabaseClient } from "@supabase/supabase-js";
 import { ApiError, apiOk, requireRole, withApiHandler } from "@/lib/server/api";
 import { getStoredAutoSolveResult } from "@/lib/server/ticket-send-state";
 import { getStoredCcRecipients } from "@/lib/cc-recipients";
+import { loadCustomerMappings } from "@/lib/server/customer-mappings";
 import {
   HistoryQueryError,
   historyFilterExpression,
+  historyMailSerial,
   paginateHistory,
   parseHistoryQuery,
   type HistoryQuery,
@@ -31,6 +33,7 @@ type AuditLogRow = {
 type TicketSendRow = {
   id: string;
   sent_by: string;
+  idempotency_key?: string | null;
   zendesk_ticket_id: string | null;
   zendesk_ticket_url: string | null;
   organization_id: string | null;
@@ -54,6 +57,7 @@ type GeneratedDocumentRow = {
   serial: string;
   engineer_name: string | null;
   pdf_status: string;
+  expires_at: string | null;
   pdf_error_summary: string | null;
   attached_to_mail: boolean;
   created_at: string;
@@ -76,6 +80,8 @@ export function GET(request: NextRequest) {
     }
     const { limit, type, status } = criteria.filters;
     const includeSummary = criteria.includeSummary;
+    const serial = criteria.filters.customerSerial;
+    const withContext = serial && includeSummary && type === "all" && status === "all" && !criteria.cursor;
 
     const checkLikeStatus = status === "all" || status === "success" || status === "failed";
     const includeChecks = (type === "all" || type === "check") && checkLikeStatus;
@@ -93,6 +99,8 @@ export function GET(request: NextRequest) {
       checkFailureCount,
       documentFailureCount,
       mailFailureCount,
+      related,
+      latestReal,
     ] = await measureTiming("db", () => Promise.all([
       includeChecks ? measureQuery("q_audit", () => buildAuditQuery(auth.supabase, auth.user.id, criteria, status, false).limit(limit + 1)) : emptyResult<AuditLogRow>(),
       includeMails ? measureQuery("q_mail", () => buildSendsQuery(auth.supabase, auth.user.id, criteria, status, false).limit(limit + 1)) : emptyResult<TicketSendRow>(),
@@ -103,6 +111,8 @@ export function GET(request: NextRequest) {
       includeSummary && includeChecks && includeFailureSummary ? measureQuery("q_check_failed", () => runCount(buildAuditQuery(auth.supabase, auth.user.id, criteria, "failed", true))) : 0,
       includeSummary && includeDocuments && includeFailureSummary ? measureQuery("q_document_failed", () => runCount(buildDocumentsQuery(auth.supabase, auth.user.id, criteria, "failed", true))) : 0,
       includeSummary && includeMails && includeFailureSummary ? measureQuery("q_mail_failed", () => runCount(buildSendsQuery(auth.supabase, auth.user.id, criteria, "failed", true))) : 0,
+        withContext ? relatedMail(auth.supabase,auth.user.id,serial,criteria.filters.asOf) : null,
+        withContext ? buildSendsQuery(auth.supabase,auth.user.id,criteria,"success",false).limit(1) : null,
     ]));
 
     if (auditResult.error) {
@@ -124,6 +134,7 @@ export function GET(request: NextRequest) {
       companyName: row.company_name || stringMeta(row.metadata, "companyName"),
       serial: row.serial || stringMeta(row.metadata, "serial") || row.target_id,
       title: "점검 데이터 조회",
+      ...(serial ? customerMetrics(row.metadata) : {}),
       summary: stringMeta(row.metadata, "errorSummary") || row.company_name || stringMeta(row.metadata, "companyName") || "-",
       targetId: row.target_id,
       createdAt: row.created_at,
@@ -136,7 +147,7 @@ export function GET(request: NextRequest) {
       status: row.status,
       actorEmail: null,
       companyName: "",
-      serial: null,
+      serial: historyMailSerial(row.idempotency_key),
       organizationId: row.organization_id,
       title: row.subject,
       summary: describeStoredSend(row),
@@ -159,6 +170,7 @@ export function GET(request: NextRequest) {
       summary: `${row.engineer_name ?? "-"} · PDF ${formatPdfStatus(row.pdf_status)} · 첨부 처리 기록 ${row.attached_to_mail ? "있음" : "없음"} (과거 테스트 포함 가능 · 실발송 증거 아님)`,
       targetId: row.id,
       documentId: row.id,
+      pdfStatus: row.pdf_status, expiresAt:row.expires_at, engineerName:row.engineer_name,
       createdAt: row.created_at,
     }));
 
@@ -167,6 +179,16 @@ export function GET(request: NextRequest) {
     return apiOk(requestId, {
       ...page,
       appliedFilters: criteria.filters,
+      ...(withContext ? {customer:{
+        serial,
+        companyName:auditItems.find(i=>i.companyName)?.companyName || documentItems.find(i=>i.companyName)?.companyName || "",
+        lastCheck:auditItems[0]?.createdAt || null,
+        lastDocument:documentItems[0]?.createdAt || null,
+        lastEngineer:documentItems[0]?.engineerName || null,
+        lastTicket:(latestReal?.data as TicketSendRow[] | undefined)?.[0]?.created_at || null,
+        ticketLookupFailed:!!latestReal?.error,
+        related,
+      }} : {}),
       summary: includeSummary ? {
         checks: checkCount,
         documents: documentCount,
@@ -191,11 +213,11 @@ function buildSourceQuery(
     },
     mail: {
       table: "ticket_sends", owner: "sent_by",
-      columns: "id,sent_by,zendesk_ticket_id,zendesk_ticket_url,organization_id,requester_email,cc_emails,subject,attachment_count,auto_solved,auto_solve_status,auto_solve_error,auto_solve_recorded_at,status,error_summary,created_at",
+      columns: "id,sent_by,idempotency_key,zendesk_ticket_id,zendesk_ticket_url,organization_id,requester_email,cc_emails,subject,attachment_count,auto_solved,auto_solve_status,auto_solve_error,auto_solve_recorded_at,status,error_summary,created_at",
     },
     document: {
       table: "generated_documents", owner: "created_by",
-      columns: "id,created_by,company_name,serial,engineer_name,pdf_status,pdf_error_summary,attached_to_mail,created_at",
+      columns: "id,created_by,company_name,serial,engineer_name,pdf_status,pdf_error_summary,attached_to_mail,expires_at,created_at",
     },
   };
   const config = sources[source];
@@ -259,6 +281,42 @@ function buildDocumentsQuery(
     query = query.eq("pdf_status", "failed");
   }
   return query;
+}
+
+function customerMetrics(meta:Record<string,unknown>|null) {
+  const record=meta?.inspectionV1;
+  if(!record || typeof record!=="object")return {};
+  const {scope,at,values}=record as {scope?:unknown;at?:unknown;values?:Record<string,unknown>};
+  if(scope!==(process.env.VERCEL_ENV??"development") || typeof at!=="string" || !Number.isFinite(Date.parse(at)) || !values)return {};
+  const percent=(v:unknown)=>typeof v==="number" && Number.isFinite(v) && v>=0 && v<=100 ? v+"%" : "미수집";
+  const state=(v:unknown)=>v===true?"정상":v===false?"이상":"미수집";
+  return {collectedAt:at, metrics:[
+    "CPU "+percent(values.cpu),"메모리 "+percent(values.memory),
+    "루트 "+percent(values.root),"홈 "+percent(values.home),"스토리지 "+percent(values.storage),
+    "에이전트 "+state(values.agent),"백업 "+state(values.backup),
+    "미인증 "+(typeof values.unverified==="number"?values.unverified+"건":"미수집"),
+  ]};
+}
+
+// Legacy UUID-only sends are never folded into the exact timeline or its counts.
+// A current one-to-one mapping can only offer a separate, clearly labelled hint.
+async function relatedMail(db:SupabaseClient,ownerId:string,serial:string,asOf:string) {
+  try {
+    const {mappings}=await loadCustomerMappings(db,ownerId);
+    const exact=mappings.filter(m=>m.serial.trim().toUpperCase().replace(/^LO/,"")===serial.slice(2));
+    if(exact.length!==1)return {state:"unmapped",items:[]};
+    const organization=exact[0].zendeskOrgId.trim();
+    const contact={requester:exact[0].requesterEmail,cc:exact[0].ccEmails};
+    if(!organization || mappings.some(m=>m!==exact[0] && m.zendeskOrgId.trim()===organization))return {state:"ambiguous",contact,items:[]};
+    const {data,error}=await db.from("ticket_sends")
+      .select("id,status,created_at,subject,zendesk_ticket_id")
+      .eq("sent_by",ownerId).eq("organization_id",organization).lte("created_at",asOf)
+      .not("idempotency_key","like","batch:%").not("idempotency_key","like","single:%")
+      .order("created_at",{ascending:false}).order("id",{ascending:false}).limit(5);
+    if(error) return {state:"unavailable",items:[]};
+    return {state:"available",contact,items:(data??[]).map(row=>({id:row.id,createdAt:row.created_at,
+      status:row.status,title:row.subject,ticketId:row.zendesk_ticket_id}))};
+  }catch{return {state:"unavailable",items:[]};}
 }
 
 type CountQuery = PromiseLike<{ count: number | null; error: PostgrestError | null }>;

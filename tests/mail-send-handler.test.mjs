@@ -152,7 +152,7 @@ function batchHarness(results, rowCount = results.length) {
   let responseIndex = 0, notice = "";
   const requests = [], learned = [];
   const context = handler("sendBatchZendesk", {
-    busyLabel: null, validateReviewBeforeSend: () => true, validateDocument: noop, verifyUploads: noop,
+    draft: { checkpoint: async () => {} }, busyLabel: null, validateReviewBeforeSend: () => true, validateDocument: noop, verifyUploads: noop,
     scopeVersion: { current: 1 }, batchSendMode: "real", canRealSend: true,
     resolveSafeSendMode: mode => mode, batchReadyForSend: rows,
     setIsBatchConfirmOpen: noop, setBatchSendMode: noop, setError: noop, setBatchProgress: noop,

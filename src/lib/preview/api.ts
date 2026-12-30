@@ -311,7 +311,15 @@ export function createPreviewApi(): PreviewApi {
         to = kstDate(now);
         from = kstDate(Date.parse(to + "T00:00:00+09:00") - (days - 1) * DAY);
       }
-      let items = history.filter(x =>
+      const selectedSerial = u.searchParams.get("customerSerial")?.toUpperCase();
+      const relatedHistory = selectedSerial ? history.map((item,i)=>{
+        const c=customers[Math.floor(i/3)%customers.length];
+        const doc=documents.find(d=>d.serial===c.serial && !!d.pdf);
+        return {...item,companyName:c.companyName,serial:c.serial,
+          ...(item.type==="document" && doc ? {documentId:doc.id,pdfStatus:"success",expiresAt:doc.expiresAt,engineerName:doc.engineerName}:{}),
+          ...(item.type==="mail"?{ccEmails:["review@example.invalid"],ccEvidence:"recorded"}:{})};
+      }).filter(item=>item.serial===selectedSerial) : history;
+      let items = relatedHistory.filter(x =>
         (type === "all" || x.type === type) && (status === "all" || x.status === status) &&
         (x.companyName + " " + x.serial + " " + x.title).toLowerCase().includes(q) &&
         (!from || Date.parse(x.createdAt) >= Date.parse(from + "T00:00:00+09:00")) &&
@@ -324,6 +332,9 @@ export function createPreviewApi(): PreviewApi {
         items: items.slice(offset, offset + limit), hasMore: offset + limit < total,
         nextCursor: offset + limit < total ? String(offset + limit) : null,
         appliedFilters: { range, from, to, type, status, q, sort, limit, timezone: "Asia/Seoul", asOf: new Date(now).toISOString() },
+        ...(selectedSerial ? {customer:{serial:selectedSerial,companyName:items[0]?.companyName??"",
+          lastCheck:items.find(x=>x.type==="check")?.createdAt??null,lastDocument:items.find(x=>x.type==="document")?.createdAt??null,
+          lastTicket:null,ticketLookupFailed:false,lastEngineer:items.length?"예시 점검자":null,related:{state:"available",contact:selectedSerial===first.serial?{requester:first.requester.email,cc:"cc.review@example.invalid"}:undefined,items:items.length?[{id:"unconfirmed",status:"dry_run",createdAt:items[0].createdAt,title:"가상 조직의 시리얼 미확인 요청",ticketId:null}]:[]}}} : {}),
         summary: u.searchParams.get("includeSummary") === "false" ? null : {
           checks: items.filter(x => x.type === "check").length, documents: items.filter(x => x.type === "document").length,
           mails: items.filter(x => x.type === "mail").length, failures: items.filter(x => x.status === "failed").length,

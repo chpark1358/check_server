@@ -44,6 +44,7 @@ export function resolveDefaultDocumentFlagOverride(result: QualityResult, name: 
 type BatchCheckResult = QualityResult & {
   flags: Record<string, boolean>;
   retrievedAt?: string;
+  restoredAt?: string;
   warnings: string[];
   license: { total: number; used: number; unverified: number };
   system: { cpuUsagePercent: number; memUsagePercent: number; memTotalGb: number; checkTime?: string };
@@ -60,7 +61,7 @@ export function collectionEpoch(value?: string): number | null {
   return Number.isFinite(time) ? time : null;
 }
 
-export function collectionWarning(result: BatchCheckResult, asOf = collectionEpoch(result.retrievedAt)) {
+export function collectionWarning(result: BatchCheckResult, asOf = collectionEpoch(result.restoredAt ?? result.retrievedAt)) {
   if (asOf === null) return null;
   const collected = collectionEpoch(result.system.checkTime);
   if (collected === null || checkFieldIssue(result, "system.checkTime")) return "수집 시각 확인 필요";

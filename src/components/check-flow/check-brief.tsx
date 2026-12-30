@@ -5,7 +5,7 @@ import { ClipboardCheck, Copy, Files, GitCompareArrows } from "lucide-react";
 import { compareMetrics, formatKst, summarizeCheck } from "@/lib/check-comparison";
 import type { CheckResult } from "./check-flow-panel";
 
-export function CheckBrief({ result, flagged, onCompare }: { result: CheckResult; flagged: boolean; onCompare?:()=>void }) {
+export function CheckBrief({ result, flagged, onCustomer, onCompare }: { result: CheckResult; flagged: boolean; onCustomer?:()=>void; onCompare?:()=>void }) {
   const [copied,setCopied] = useState<"success" | "manual" | null>(null);
   const [all,setAll] = useState(false);
   const {lines,actions}=summarizeCheck(result);
@@ -32,7 +32,9 @@ export function CheckBrief({ result, flagged, onCompare }: { result: CheckResult
       <div className="brief-title">
         <div><h3><GitCompareArrows size={16} aria-hidden/>이전 점검과 비교</h3>
           {past && <p>{formatKst(past.at)} 수집 · {changes.length ? changes.length+"개 항목 확인" : "변화 없음"}</p>}</div>
+        <div className="brief-actions">{onCustomer && <button type="button" onClick={onCustomer}>고객사 이력</button>}
         {onCompare && <button type="button" className="compare-pdf-button" onClick={onCompare}><Files size={16} aria-hidden/>확인서 이미지 비교</button>}
+        </div>
       </div>
       {past ? <>
         {visible.length>0 && <table aria-label="이전 점검과 현재 점검 지표">

@@ -24,6 +24,11 @@ export type HistoryItem = AutoSolveOutcome & CcRecipientRecord & {
   targetId: string | null;
   ticketUrl?: string | null;
   documentId?: string | null;
+  pdfStatus?: string;
+  expiresAt?: string | null;
+  engineerName?: string | null;
+  collectedAt?: string | null;
+  metrics?: string[];
   createdAt: string;
 };
 
@@ -60,6 +65,7 @@ export type HistoryPanelProps = {
   onStatusChange: (value: string) => void;
   onQueryChange: (value: string) => void;
   onSearch: (serial?: string) => void;
+  onCustomer?: (search:string)=>void;
   from?: string;
   to?: string;
   sort?: string;
@@ -99,7 +105,7 @@ function mailSolveStatus(item: HistoryItem) {
   return item.autoSolveStatus ?? (item.autoSolveRequested === false ? "not_requested" : "unknown");
 }
 
-function Status({ item }: { item: HistoryItem }) {
+export function Status({ item }: { item: HistoryItem }) {
   const { status } = item;
   if (item.type === "mail" && status === "success") {
     const solveStatus = mailSolveStatus(item);
@@ -112,7 +118,7 @@ function Status({ item }: { item: HistoryItem }) {
   return <span className={"history-status inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium " + (status === "failed" ? "text-destructive" : status === "success" || status === "completed" ? "text-primary" : "text-muted-foreground")}><Icon className="size-4 shrink-0" aria-hidden />{statusNames[status] ?? status}</span>;
 }
 
-function MailOutcomeDetails({ item }: { item: HistoryItem }) {
+export function MailOutcomeDetails({ item }: { item: HistoryItem }) {
   if (item.type !== "mail") return null;
   const recordNote = formatAutoSolveRecord(item);
   if (item.status !== "success") {
@@ -130,12 +136,12 @@ function MailOutcomeDetails({ item }: { item: HistoryItem }) {
   return <div className={"rounded-lg border p-4 text-sm leading-relaxed " + (needsReview ? "border-amber-500/30 bg-amber-500/5" : "bg-muted/30")}><p>{explanation}</p>{needsReview && item.autoSolveError && <p className="mt-2 whitespace-pre-wrap break-words text-muted-foreground">{item.autoSolveError}</p>}{recordNote && <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{recordNote}</p>}</div>;
 }
 
-function safeTicketUrl(value?: string | null) {
+export function safeTicketUrl(value?: string | null) {
   if (!value) return null;
   try { const url = new URL(value); return url.protocol === "https:" ? url.href : null; } catch { return null; }
 }
 
-export function HistoryPanel({ overview, range, type, status, query, busy, onRangeChange, onTypeChange, onStatusChange, onQueryChange, onSearch, from = "", to = "", sort = "newest", onFromChange, onToChange, onSortChange, loading = false, error, pageNumber = 1, canPrevious = false, hasMore = overview?.hasMore ?? false, onPrevious, onNext, onReset, appliedFilters, pageSize = 20, onPageSizeChange, exportBusy = false, exportCount = 0, exportError, exportNotice, onExport, onCancelExport }: HistoryPanelProps) {
+export function HistoryPanel({ overview, range, type, status, query, busy, onRangeChange, onTypeChange, onStatusChange, onQueryChange, onSearch, onCustomer, from = "", to = "", sort = "newest", onFromChange, onToChange, onSortChange, loading = false, error, pageNumber = 1, canPrevious = false, hasMore = overview?.hasMore ?? false, onPrevious, onNext, onReset, appliedFilters, pageSize = 20, onPageSizeChange, exportBusy = false, exportCount = 0, exportError, exportNotice, onExport, onCancelExport }: HistoryPanelProps) {
   const [exportScope, setExportScope] = useState<"page" | "filtered">("filtered");
   const [selected, setSelected] = useState<HistoryItem | null>(null);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -172,6 +178,8 @@ export function HistoryPanel({ overview, range, type, status, query, busy, onRan
       <HistoryBreakdown total={items.length} success={countStatus("success") + countStatus("completed")}
         failed={countStatus("failed")} test={countStatus("dry_run")}/>
       <div className="records-body">
+        {onCustomer && <div className="history-customer-entry"><div><strong>고객사별 통합 이력</strong><p>시리얼 하나로 점검·문서·발송 기록을 모아 봅니다.</p></div>
+          <Button variant="outline" type="button" onClick={()=>onCustomer(query.trim())}><Building2/>고객사 이력 열기</Button></div>}
         {summary && <p className="record-caption">조회 조건 전체 · 점검 {summary.checks}건 · 문서 {summary.documents}건 · 메일 {summary.mails}건 · 실패 {summary.failures}건</p>}
         <form className="record-filters" onSubmit={(event) => {
           event.preventDefault();
@@ -254,6 +262,7 @@ export function HistoryPanel({ overview, range, type, status, query, busy, onRan
       <DetailDrawer id="history-detail" open={detailsOpen} onOpenChange={setDetailsOpen} title="작업 상세" description="선택한 작업 1건의 기록" returnFocus={() => triggerRef.current?.isConnected ? triggerRef.current : resultHeadingRef.current}>
         {selected && <div className="space-y-6">
           <div><div className="mb-2 flex items-center justify-between gap-3"><p className="text-xs text-muted-foreground">{typeNames[selected.type]}</p><Status item={selected} /></div><h3 className="text-lg font-semibold">{selected.companyName || "고객사 기록 없음"}</h3><p className="mt-1 text-sm text-muted-foreground">{selected.serial || (selected.organizationId ? "조직 ID " + selected.organizationId : "시리얼 기록 없음")}</p></div>
+          {selected.serial && onCustomer && <Button variant="outline" className="w-full min-h-11" type="button" onClick={()=>{setDetailsOpen(false);onCustomer(selected.serial!)}}>이 고객사 통합 이력</Button>}
           <MailOutcomeDetails item={selected} />
           <dl className="grid grid-cols-[76px_minmax(0,1fr)] gap-x-3 gap-y-3 text-[13px]">
             <dt className="text-muted-foreground">발생 시각</dt><dd>{dateLabel(selected.createdAt)} KST</dd>

@@ -13,6 +13,9 @@ import { collectedServiceText, getBatchCheckReviewReasons, resolveDefaultDocumen
 import { documentChanges, reviewComplete, reviewIdentity, reviewTarget, validateDocument, verifyUploads, type SendTarget, type ReviewedTarget, type SendReview } from "@/lib/send-review";
 import { AdminConsole } from "@/components/admin-console";
 import { PasswordSetupDialog } from "@/components/password-setup-dialog";
+import { BatchResume } from "@/components/batch-resume";
+import { useBatchWork } from "@/lib/browser/use-batch-work";
+import { isHeld, mayRetryLookup } from "@/lib/browser/batch-work";
 import { CheckFlowPanel, ResultSummary } from "@/components/check-flow/check-flow-panel";
 import type { CheckResult } from "@/components/check-flow/check-flow-panel";
 import { Button } from "@/components/ui/button";
@@ -44,6 +47,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { CustomerHistory, type CustomerPage } from "@/components/customer-history";
 import { inferDocumentServerModel, normalizeServerModelText } from "@/lib/server-model";
 import { RefreshCw, Search, Server, Building2, UserRound, ArrowRight, FileCheck2, RotateCcw, ChevronRight, FileText, Send, SlidersHorizontal, X, Check } from "lucide-react";
 import { HistoryPanel, type HistoryOverview } from "@/components/history-panel";
@@ -214,7 +218,9 @@ type EngineerSignatureOption = {
   hasSignature?: boolean;
 };
 
-type BatchItem = {
+export type BatchItem = {
+  documentPending?: boolean;
+  hold?: string;
   id: string;
   serial: string;
   selected: boolean;
@@ -346,6 +352,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   const [currentRole, setCurrentRole] = useState<UserRole | null>(null);
   const [history, setHistory] = useState<TicketSendRow[]>([]);
   const [historyOverview, setHistoryOverview] = useState<HistoryOverview | null>(null);
+  const [customerTerm,setCustomerTerm]=useState<string|null>(null);
   const [historyRange, setHistoryRange] = useState("90d");
   const [historyType, setHistoryType] = useState("all");
   const [historyStatus, setHistoryStatus] = useState("all");
@@ -426,6 +433,10 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   const [batchOrgCandidates, setBatchOrgCandidates] = useState<Organization[]>([]);
   const [batchUserCandidates, setBatchUserCandidates] = useState<ZendeskUser[]>([]);
   const [batchProgress, setBatchProgress] = useState<BatchProgress | null>(null);
+  const batchWork = useMemo(()=>({ items:batchItems, serialInput:batchSerialInput, opinion:batchDocumentOpinion }),
+    [batchItems,batchSerialInput,batchDocumentOpinion]);
+  const draft = useBatchWork(currentRole && currentRole!=="viewer" ? session?.user.id || "" : "",
+    session?.access_token || "",preview,activeTab==="batch",batchWork);
 
   const configuredFields = useMemo(() => {
     if (!settings) {
@@ -472,7 +483,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
   const attachmentCount = attachments.length + activeGeneratedAttachmentTokens.length + pendingGeneratedPdfCount;
   const canRealSend = sendMode === "real";
   const defaultSendModeLabel = formatSendModeLabel(resolveSafeSendMode(userPreferences.defaultSendMode, canRealSend));
-  const selectedBatchItems = batchItems.filter((item) => item.selected);
+  const selectedBatchItems = batchItems.filter(item=>item.selected && !isHeld(item));
   const batchReadyForDocuments = selectedBatchItems.filter((item) => item.result && !item.document?.pdf);
   const activeBatchSendMode = resolveSafeSendMode(batchSendMode, canRealSend);
   const batchReadyForSend = selectedBatchItems.filter(
@@ -531,6 +542,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     setSelectedOrg(null); setOrganizations([]); setUsers([]); setMatchedSerial(null);
     setRequesterEmail(""); setRequesterName(""); setCcOverride(null); setSendRecipientSnapshot(null); setAttachments([]);
     setBatchItems([]); setBatchMappings([]); setBatchSerialInput(""); setBatchProgress(null);
+    setBatchDocumentOpinion("");
     mappingRevision.current = null; mappingRequestVersion.current += 1; mappingWriteInFlight.current = false;
     confirmedMappings.current = [];
     pendingMappingLearningProofs.current.clear();
@@ -548,6 +560,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     setIsConfirmOpen(false); setIsBatchConfirmOpen(false); setAttachmentError(null);
     setFinalReview(null);
     setComparison(null);
+    setCustomerTerm(null);
     setSubject(buildMailSubject("")); setBody(buildMailBody("담당자"));
     setSubjectDirty(false); setBodyDirty(false); setError(null); setNotice(null);
     setSettings(null); setSettingsError(null); setSettingsLoading(false); setMailHistoryError(null); setCurrentRole(null); setSendMode(null); setPassword(""); setBusyLabel(null);
@@ -1444,7 +1457,9 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       const response = await apiFetch<TicketSendResponse>("/api/zendesk/tickets", {
         method: "POST",
         body: JSON.stringify({
-          idempotencyKey,
+          idempotencyKey: /^(?:LO)?\d{4,32}$/i.test(latestCheckResult?.serial || generatedDocument?.serial || "")
+            ? "single:LO" + (latestCheckResult?.serial || generatedDocument?.serial || "").replace(/^LO/i,"") + ":" + idempotencyKey
+            : idempotencyKey,
           organizationId: recipients.organizationId,
           requesterName: recipients.requesterName,
           requesterEmail: recipients.requesterEmail,
@@ -1990,8 +2005,37 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     setBatchItems((current) => current.map((item) => (item.id === id ? updater(item) : item)));
   }
 
+  function restoreBatch() {
+    const work=draft.found;
+    if(!work || draft.stage!=="found" || busyLabel)return;
+    if(!mappingRevision.current || mappingSyncError) {
+      setError("기존 수신자 매핑을 다시 확인하고 있습니다. 확인 후 복구를 눌러 주세요.");
+      void reloadBatchMappings();
+      return;
+    }
+    setBatchItems(reconcileBatchItemMappings(work.items,batchMappings));
+    setBatchSerialInput(work.serialInput);
+    setBatchDocumentOpinion(work.opinion);
+    setBatchSendMode("dry-run");
+    setFinalReview(null);
+    setBatchProgress(null);
+    setError(null);
+    draft.restore();
+    setNotice("작업 목록을 복구했습니다. 조회와 발송은 실행하지 않았습니다.");
+  }
+
+  async function clearBatch() {
+    if(busyLabel || !window.confirm("이 브라우저의 저장 작업과 목록을 비울까요? 생성된 문서와 발송 이력은 유지됩니다."))return;
+    const scope=scopeVersion.current;
+    try {
+      await draft.reset();
+      if(scope!==scopeVersion.current)return;
+      setBatchItems([]); setBatchDocumentOpinion("");setBatchSerialInput("");setBatchProgress(null);
+      setBatchSendMode("dry-run");setFinalReview(null);setError(null);setNotice("새 일괄 작업을 시작할 수 있습니다.");
+    } catch { if(scope===scopeVersion.current)setError("저장 작업을 비우지 못했습니다. 저장 상태를 확인하세요."); }
+  }
+
   async function runBatchCheck() {
-    const scope = scopeVersion.current;
     const serials = parseBatchSerials(batchSerialInput);
     if (serials.length === 0) {
       setError("일괄 점검할 시리얼을 입력하세요.");
@@ -2030,6 +2074,13 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
 
     setBatchItems((current) => [...current, ...initialItems]);
     setBatchSerialInput("");
+    setError(null);
+    await lookupRows(initialItems,skippedCount);
+  }
+
+  async function lookupRows(initialItems:BatchItem[],skippedCount=0) {
+    if (!initialItems.length || !draft.enabled) return;
+    const scope = scopeVersion.current;
     setError(null);
     await runBusy("일괄 점검 조회 중", async () => {
       setBatchProgress({ phase: "checking", current: 0, total: initialItems.length, message: "신규 항목 조회 준비 중" });
@@ -2070,13 +2121,13 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       }
       setBatchProgress(null);
       setNotice(
-        `신규 ${initialItems.length}건 조회를 완료했습니다.${skippedCount > 0 ? ` 기존 ${skippedCount}건은 유지했습니다.` : ""}`,
+        `선택 ${initialItems.length}건 조회를 완료했습니다.${skippedCount > 0 ? ` 기존 ${skippedCount}건은 유지했습니다.` : ""}`,
       );
     });
   }
 
   function toggleBatchItem(id: string, selected: boolean) {
-    updateBatchItem(id, (item) => ({ ...item, selected }));
+    updateBatchItem(id, item => ({ ...item, selected:selected && !isHeld(item) }));
   }
 
   function applyBatchItemMapping(id: string, mappingId: string) {
@@ -2093,17 +2144,17 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
     setBatchItems((current) =>
       current.map((item) => ({
         ...item,
-        selected: Boolean(item.result && item.normal),
+        selected: Boolean(item.result && item.normal && !isHeld(item)),
       })),
     );
   }
 
   function selectMappedBatchItems() {
-    setBatchItems((current) => current.map((item) => ({ ...item, selected: Boolean(item.result && item.normal && item.mapping) })));
+    setBatchItems((current) => current.map((item) => ({ ...item, selected: Boolean(item.result && item.normal && item.mapping && !isHeld(item)) })));
   }
 
   function selectFailedBatchItems() {
-    setBatchItems((current) => current.map((item) => ({ ...item, selected: item.status === "failed" })));
+    setBatchItems((current) => current.map((item) => ({ ...item, selected: item.status === "failed" && !isHeld(item) })));
   }
 
   function removeBatchItems(ids: string[]) {
@@ -2138,7 +2189,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
       setBatchProgress({ phase: "documenting", current: 0, total: targets.length, message: "PDF 생성 준비 중" });
       for (const [index, item] of targets.entries()) {
         if(scope!==scopeVersion.current)throw new DOMException("계정이 변경되었습니다.","AbortError");
-        if (!item.result) continue;
+        if (!item.result || isHeld(item)) continue;
         setBatchProgress({
           phase: "documenting",
           current: index + 1,
@@ -2157,6 +2208,8 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             ...resolveDefaultDocumentFlagOverride(item.result, "agent", userPreferences.defaultAgentStatus),
           };
           const changes = documentChanges(item.result, flagOverrides);
+          await draft.checkpoint(item.id,{documentPending:true});
+          if (scope!==scopeVersion.current) throw new DOMException("계정이 변경되었습니다.","AbortError");
           const response = await apiFetch<{ document: GeneratedDocument; pdfConverterEnabled: boolean }>(
             "/api/documents/check-report",
             {
@@ -2278,6 +2331,13 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
           total: targets.length,
           message: `${item.result.companyName || item.serial} ${isDryRun ? "테스트 전송" : "실제 전송"} 중`,
         });
+        try {
+          await draft.checkpoint(item.id, {status:"sending",sendMode:safeMode,sendIdempotencyKey:idempotencyKey,sendRecipients:recipients});
+        } catch {
+          setBatchProgress(null);
+          throw new Error("안전하게 작업을 저장하지 못해 발송을 중단했습니다. 저장 상태를 확인하세요.");
+        }
+        if(scope!==scopeVersion.current)throw new DOMException("계정이 변경되었습니다.","AbortError");
         updateBatchItem(item.id, (current) => ({
           ...current,
           status: "sending",
@@ -2322,6 +2382,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
           });
           updateBatchItem(item.id, (current) => ({
             ...current,
+            selected: false,
             ...getBatchSendOutcome(response),
             sendAttachmentFileName: uploadedPdf?.fileName ?? item.document?.pdf?.fileName ?? null,
             sendAttachmentSize: uploadedPdf?.size ?? item.document?.pdf?.size ?? null,
@@ -2452,7 +2513,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                 <CheckFlowPanel key={session.user.id} userId={session.user.id} showResult={false} onDocumentLock={setDocumentLocked} currentResult={latestCheckResult} preview={preview} apiClient={preview ? previewApi : undefined} accessToken={session.access_token} onResult={result=>void applyCheckResult(result)} />
                 <div className="check-columns">
                   <section className="check-results" ref={checkResults} tabIndex={-1}>
-                    {latestCheckResult ? <ResultSummary result={latestCheckResult} onCompare={()=>compareDocuments(latestCheckResult.serial,latestCheckResult.companyName)} documentFlags={{...(documentIptablesOk === null ? {} : {iptables:documentIptablesOk}),...(documentAgentOk === null ? {} : {agent:documentAgentOk})}} /> : <div className="workspace-empty"><Search aria-hidden/><h2>점검할 시리얼을 조회하세요</h2><p>수집 결과와 확인이 필요한 항목을 이곳에서 검토할 수 있습니다.</p></div>}
+                    {latestCheckResult ? <ResultSummary result={latestCheckResult} onCustomer={()=>setCustomerTerm(latestCheckResult.serial)} onCompare={()=>compareDocuments(latestCheckResult.serial,latestCheckResult.companyName)} documentFlags={{...(documentIptablesOk === null ? {} : {iptables:documentIptablesOk}),...(documentAgentOk === null ? {} : {agent:documentAgentOk})}} /> : <div className="workspace-empty"><Search aria-hidden/><h2>점검할 시리얼을 조회하세요</h2><p>수집 결과와 확인이 필요한 항목을 이곳에서 검토할 수 있습니다.</p></div>}
                   </section>
                   <aside className="report-config" id="report-options" ref={reportConfig} tabIndex={-1} aria-label="확인서 설정">{latestCheckResult ? <>
                   <Panel title="확인서 설정" action={<Button variant="ghost" size="sm"
@@ -2635,7 +2696,11 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
               </div>
             </WorkspacePanel>
             <WorkspacePanel activeValue={activeTab} value="batch" keepMounted>
-              <BatchWorkflowPanel
+              <BatchResume draft={draft} work={batchWork} onLoad={restoreBatch}
+                busy={Boolean(busyLabel)||mappingSyncBusy}
+                onReset={()=>void clearBatch()}
+                onRetry={()=>void lookupRows(batchItems.filter(row=>row.selected && mayRetryLookup(row)))} />
+              {draft.enabled && <BatchWorkflowPanel
                 isActive={activeTab === "batch"}
                 serialInput={batchSerialInput}
                 onSerialInputChange={setBatchSerialInput}
@@ -2680,7 +2745,8 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                 onSelectMappingOrganization={(org) => void selectBatchMappingOrganization(org)}
                 onSelectMappingRequester={selectBatchMappingRequester}
                 onPreviewPdf={(url) => void previewGeneratedPdf(url)}
-              />
+                onCustomer={setCustomerTerm}
+              />}
             </WorkspacePanel>
             <WorkspacePanel activeValue={activeTab} value="mail" keepMounted>
               <form className="mail-compose" onSubmit={openConfirm}>
@@ -2912,6 +2978,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
             </WorkspacePanel>
             <WorkspacePanel activeValue={activeTab} value="history">
               <HistoryPanel
+                onCustomer={setCustomerTerm}
                 overview={historyOverview}
                 range={historyRange}
                 type={historyType}
@@ -2973,6 +3040,7 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
                 onSearch={() => void loadDocumentLibrary()}
                 onResolvePdfPreview={resolvePdfPreview}
             onCompare={doc=>compareDocuments(doc.serial,doc.companyName,doc.id)}
+                onCustomer={setCustomerTerm}
                 onDownload={(url, fileName) => void downloadGeneratedDocument(url, fileName)}
                 onPreviewPdf={(url) => void previewGeneratedPdf(url)}
                 onUseForMail={setReviewLibraryItem}
@@ -3003,6 +3071,11 @@ export function MailConsole({ preview = false }: { preview?: boolean }) {
         </WorkspaceShell>
       )}
 
+      {customerTerm!==null && <CustomerHistory key={customerTerm} initial={customerTerm} suggestions={historyOverview?.items||[]}
+        onClose={()=>setCustomerTerm(null)}
+        load={(params,signal)=>apiFetch<CustomerPage>("/api/history/overview?"+params,{signal})}
+        onPdf={id=>void previewGeneratedPdf("/api/documents/"+encodeURIComponent(id)+"/download?type=pdf")}
+        onCompare={(serial,name,id)=>{setCustomerTerm(null);compareDocuments(serial,name,id);}}/>}
       {comparison && <InspectionComparison data={comparison} onClose={()=>setComparison(null)} />}
       <Dialog open={reviewPdf !== null && Boolean(latestCheckResult)} onOpenChange={open=>{if(!open)setReviewPdf(null);}}>
         <DialogContent className="max-h-[90dvh] overflow-auto sm:max-w-lg">
@@ -3867,6 +3940,7 @@ function BatchWorkflowPanel({
   onSelectMapped,
   onSelectFailed,
   onDeleteItem,
+  onCustomer,
   onDeleteSelected,
   onGenerateDocuments,
   documentOpinion,
@@ -3926,6 +4000,7 @@ function BatchWorkflowPanel({
   onSelectMappingOrganization: (org: Organization) => void;
   onSelectMappingRequester: (user: ZendeskUser) => void;
   onPreviewPdf: (url: string) => void;
+  onCustomer: (serial:string)=>void;
 }) {
   const selectedCount = items.filter((item) => item.selected).length;
   const checkedCount = items.filter((item) => item.result).length;
@@ -4036,19 +4111,20 @@ function BatchWorkflowPanel({
             <Button variant="outline" onClick={()=>{setRowFilter("all");setRowQuery("");setSelectedOnly(false);}}>조건 초기화</Button>
           </div>}
           <div className="batch-mobile-list">{visibleItems.map(item=><article key={item.id} className="batch-mobile-card" data-selected={item.selected||undefined}>
-            <header><label className="flex min-w-0 items-start gap-3"><input type="checkbox" aria-label={`${item.serial} 선택`} checked={item.selected} disabled={busy||!item.result} onChange={event=>onToggle(item.id,event.target.checked)}/><span><strong>{item.result?.companyName||"조회 대기"}</strong><span className="block font-mono text-xs text-muted-foreground">{item.serial}</span></span></label><Button variant="ghost" size="icon" aria-label={`${item.serial} 상세 보기`} onClick={event=>{rowTrigger.current=event.currentTarget;setDetailItemId(item.id);setMappingOpen(false);}}><ChevronRight aria-hidden/></Button></header>
+            <header><label className="flex min-w-0 items-start gap-3"><input type="checkbox" aria-label={`${item.serial} 선택`} checked={item.selected} disabled={busy||isHeld(item)} onChange={event=>onToggle(item.id,event.target.checked)}/><span><strong>{item.result?.companyName||"조회 대기"}</strong><span className="block font-mono text-xs text-muted-foreground">{item.serial}</span></span></label><Button variant="ghost" size="icon" aria-label={`${item.serial} 상세 보기`} onClick={event=>{rowTrigger.current=event.currentTarget;setDetailItemId(item.id);setMappingOpen(false);}}><ChevronRight aria-hidden/></Button></header>
             <div className="batch-mobile-states"><span>점검<strong>{item.result?(item.normal?"정상":"검토 필요"):formatBatchStatus(item.status)}</strong></span><span>문서<strong>{item.document?.pdf?"PDF 준비":item.document?"DOCX만":"미생성"}</strong></span><span>발송<strong>{formatBatchSendResult(item)}</strong></span></div>
             <p className="text-xs text-muted-foreground break-all">담당자 · {item.sendRecipients?.requesterEmail || item.mapping?.requesterEmail||"매핑이 필요합니다"}</p>
+              {item.hold && <p className="text-amber-700 dark:text-amber-400">{item.hold}</p>}
             {item.mapping && <p className="text-xs text-muted-foreground break-all">{batchCcDescription(item)}</p>}
           </article>)}{!visibleItems.length&&<div className="workspace-empty"><p>{items.length?"조건에 맞는 항목이 없습니다.":"시리얼을 추가해 점검을 시작하세요."}</p></div>}</div>
           <div className="batch-table-wrap"><table className="batch-table"><thead><tr><Th>선택</Th><Th>고객사 · 시리얼</Th><Th>점검</Th><Th>담당자 매핑</Th><Th>문서</Th><Th>발송</Th><Th>상세</Th></tr></thead><tbody>
             {visibleItems.map(item=><tr key={item.id} data-selected={item.selected||undefined} data-detail={detailItemId===item.id||undefined}>
-              <Td><input type="checkbox" aria-label={`${item.serial} 선택`} checked={item.selected} disabled={busy||!item.result} onChange={event=>onToggle(item.id,event.target.checked)}/></Td>
+              <Td><input type="checkbox" aria-label={`${item.serial} 선택`} checked={item.selected} disabled={busy||isHeld(item)} onChange={event=>onToggle(item.id,event.target.checked)}/></Td>
               <Td><strong className="block font-medium">{item.result?.companyName||"조회 대기"}</strong><span className="font-mono text-xs text-muted-foreground">{item.serial}</span></Td>
               <Td><Badge variant={item.status==="failed"&&!item.result?"destructive":"outline"}>{item.result?(item.normal?"정상":"검토 필요"):formatBatchStatus(item.status)}</Badge></Td>
               <Td>{item.mapping?<><span className="block text-xs font-medium">{item.sendRecipients?.requesterName || item.mapping.requesterName||"담당자"}</span><span className="block max-w-[175px] truncate text-xs text-muted-foreground" title={item.sendRecipients?.requesterEmail || item.mapping.requesterEmail}>{item.sendRecipients?.requesterEmail || item.mapping.requesterEmail}</span><span className="mt-1 block max-w-[175px] truncate text-xs text-muted-foreground" title={batchCcDescription(item)}>{batchCcDescription(item)}</span></>:<Badge variant="outline" className="text-amber-700 dark:text-amber-300">매핑 필요</Badge>}</Td>
               <Td><Badge variant={item.document&&!item.document.pdf?"destructive":"outline"}>{item.document?.pdf?"PDF 준비":item.document?"DOCX만 생성":"미생성"}</Badge></Td>
-              <Td><span className={item.status==="sent"?"text-primary":"text-muted-foreground"}>{formatBatchSendResult(item)}</span></Td>
+              <Td><span className={item.status==="sent"?"text-primary":"text-muted-foreground"}>{item.hold?"결과 확인 전 보류":formatBatchSendResult(item)}</span></Td>
               <Td><Button variant="ghost" size="sm" aria-label={`${item.serial} 상세 보기`} onClick={event=>{rowTrigger.current=event.currentTarget;setDetailItemId(item.id);setMappingOpen(false);}}><ChevronRight aria-hidden/><span className="sr-only">상세</span></Button></Td>
             </tr>)}
             {!visibleItems.length&&<tr><Td colSpan={7}><div className="py-12 text-center text-muted-foreground">{items.length?"조건에 맞는 항목이 없습니다. 필터를 변경해 보세요.":"시리얼을 추가해 점검을 시작하세요."}</div></Td></tr>}
@@ -4220,6 +4296,7 @@ function BatchWorkflowPanel({
               {detailItem.sendIdempotencyKey && <p className="text-xs leading-5 text-muted-foreground">이미 시도한 항목의 수신처는 고정됩니다. 재시도는 최초 조직·요청자·CC를 유지합니다.</p>}
             {detailItem.document?.pdf?<Button variant="outline" onClick={()=>onPreviewPdf(detailItem.document!.pdf!.downloadUrl)}><FileText aria-hidden/>PDF 미리보기</Button>:detailItem.document&&<p className="text-xs text-muted-foreground">DOCX는 생성되었습니다. 목록에서 선택 후 확인서를 재생성할 수 있습니다.</p>}
             {detailItem.sendTicketUrl&&<a className="text-primary underline" href={detailItem.sendTicketUrl} target="_blank" rel="noreferrer">Zendesk 티켓 #{detailItem.sendTicketId}</a>}</div>
+        <Button variant="outline" type="button" onClick={()=>{setDetailItemId(null);onCustomer(detailItem.serial)}}>이 고객사 통합 이력</Button>
             {detailItem.result&&<details><summary className="cursor-pointer py-3 font-medium">수집 결과 보기</summary><ResultSummary result={detailItem.result}/></details>}
             <Button variant="outline" disabled={busy} onClick={()=>onDeleteItem(detailItem.id)}>작업 목록에서 제거</Button><p className="text-xs text-muted-foreground">저장된 문서와 발송 이력은 유지됩니다.</p>
           </div>}
