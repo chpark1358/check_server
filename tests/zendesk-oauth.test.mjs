@@ -691,3 +691,39 @@ test("mock rejected attachment token fails ticket creation without retry or auto
   );
   f.assertComplete();
 });
+
+test("all four serial searches may overlap; every distinct candidate is checked in order with at most three details in flight", async()=>{
+  let searchActive=0,detailActive=0,peakSearch=0,peakDetails=0;const details=[];
+  const orgs=Array.from({length:7},(_,n)=>({id:n+1,name:"Sample",serial:n===0?"LO00001001":"LO00002000"}));
+  const f=harness(async url=>{
+    if(url.endsWith("/oauth/tokens"))return grant();
+    if(url.includes("/search.json?")){
+      peakSearch=Math.max(++searchActive,peakSearch);
+      await new Promise(resolve=>setTimeout(resolve,8));searchActive--;
+      return response({results:orgs,count:orgs.length});
+    }
+    if(url.includes("/autocomplete.json?"))return response({organizations:[orgs[0]]});
+    const id=Number(url.match(/organizations\/(\d+)\.json/)?.[1]);
+    details.push(id);peakDetails=Math.max(++detailActive,peakDetails);
+    await new Promise(resolve=>setTimeout(resolve,10-id));detailActive--;
+    return response({organization:orgs[id-1]});
+  });
+  const result=await f.load("../src/lib/server/zendesk.ts").matchZendeskOrganizations("Example","LO00001001");
+  assert.equal(peakSearch,4);assert.equal(peakDetails,3);assert.deepEqual(details,[1,2,3,4,5,6,7]);
+  assert.deepEqual(Array.from(result.organizations,o=>o.id),details);assert.equal(result.match.id,1);
+  assert.equal(f.calls.filter(c=>c.url.endsWith("/oauth/tokens")).length,1);
+});
+test("a truncated or malformed parallel branch cannot select even a valid serial",async()=>{
+  for(const invalid of [{organizations:[],next_page:"more"},{organizations:[null]},{organizations:[],count:3},{}]){
+    const f=harness(url=>url.endsWith("/oauth/tokens")?grant():url.includes("autocomplete")?response(invalid)
+      :url.includes("/search.json?")?response({results:[orgA]}):response({organization:orgA}));
+    const res=await f.load("../src/lib/server/zendesk.ts").matchZendeskOrganizations("Example","LO00001001");
+    assert.equal(res.match,null);assert.equal(res.issue,"incomplete");
+  }
+});
+test("parallel serial search errors cannot produce partial success",async()=>{
+  const f=harness(url=>url.endsWith("/oauth/tokens")?grant():url.includes("autocomplete")?response({organizations:[]})
+    :url.includes("external_id")?response({},429):response({results:[orgA]}));
+  await assert.rejects(f.load("../src/lib/server/zendesk.ts").matchZendeskOrganizations("Example","LO00001001"),{status:429});
+  assert.equal(f.calls.filter(c=>c.url.endsWith("organizations/1.json")).length,0);
+});

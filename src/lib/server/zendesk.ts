@@ -99,17 +99,33 @@ export async function getZendeskTicketFields() {
     : [];
 }
 
-export async function searchZendeskOrganizations(query: string) {
-  if (!query.trim()) {
-    return [];
-  }
-
+async function organizationNames(query: string) {
+  if (!query.trim()) return {records:[],incomplete:false};
   const response = await zendeskFetch(
     `/api/v2/organizations/autocomplete.json?${new URLSearchParams({ name: query })}`,
   );
-  return isRecord(response) && Array.isArray(response.organizations)
-    ? response.organizations
-    : [];
+  if (!isRecord(response) || !Array.isArray(response.organizations)) return {records:[],incomplete:true};
+  const records = response.organizations.filter(isRecord);
+  return { records, incomplete: records.length !== response.organizations.length ||
+    Boolean(response.next_page) || Number(response.count) > records.length };
+}
+
+export async function searchZendeskOrganizations(query: string) {
+  return (await organizationNames(query)).records;
+}
+
+// Preserve provider order and bound the number of parallel calls per lookup.
+// Finish the current group before launching another, including on a failed lookup.
+async function readGroup<T, U>(values: readonly T[], width: number, get: (value:T,index:number)=>Promise<U>) {
+  const resolved:U[] = [];
+  for (let start = 0; start < values.length; start += width) {
+    const batch = await Promise.allSettled(values.slice(start,start+width).map((v,i)=>get(v,start+i)));
+    for (const entry of batch) {
+      if (entry.status === "rejected") throw entry.reason;
+      resolved.push(entry.value);
+    }
+  }
+  return resolved;
 }
 
 export async function matchZendeskOrganizations(companyName: string | null, serial: string | null) {
@@ -117,25 +133,27 @@ export async function matchZendeskOrganizations(companyName: string | null, seri
   const query = companyName?.trim();
   const [search, companies] = await measureTiming("candidates", () => Promise.all([
     target ? measureTiming("by_serial", () => searchZendeskOrganizationsBySerial(target)) : { records: [], incomplete: false },
-    query && (!target || parseSerial(query) !== target) ? measureTiming("by_name", () => searchZendeskOrganizations(query)) : [],
+    query && (!target || parseSerial(query) !== target) ? measureTiming("by_name", () => organizationNames(query)) : { records: [], incomplete: false },
   ]));
   // One organization can occur in several search responses. Resolve it once, then
   // decide uniqueness across both sources, never by the order of the hits.
-  const candidates = dedupeById([...search.records, ...companies]);
+  const candidates = dedupeById([...search.records, ...companies.records]);
   const organizations: Array<Record<string, unknown>> = [];
-  let incomplete = search.incomplete;
+  let incomplete = search.incomplete || companies.incomplete;
   let conflicting = false;
-  await measureTiming("details", async () => {
-    for (const candidate of candidates) {
-      const id = getRecordId(candidate);
-      const detail = id ? await measureTiming("detail_sum", () => getZendeskOrganization(id)) : null;
-      if (!detail || !id || getRecordId(detail) !== id) incomplete = true;
-      const org = detail ?? candidate;
-      const resolved = resolveOrgSerial(org);
-      if (target && resolved.conflict && resolved.values.has(target)) conflicting = true;
-      organizations.push({ ...org, matched_serial: resolved.serial, serial_conflict: resolved.conflict });
-    }
-  });
+  const details = await measureTiming("details", () => readGroup(candidates, 3, async candidate => {
+    const id = getRecordId(candidate);
+    return id ? measureTiming("detail_sum", () => getZendeskOrganization(id)) : null;
+  }));
+  for (const [i,candidate] of candidates.entries()) {
+    const id = getRecordId(candidate);
+    const detail = details[i];
+    if (!detail || !id || getRecordId(detail) !== id) incomplete = true;
+    const org = detail && id && getRecordId(detail) === id ? detail : candidate;
+    const resolved = resolveOrgSerial(org);
+    if (target && resolved.conflict && resolved.values.has(target)) conflicting = true;
+    organizations.push({ ...org, matched_serial: resolved.serial, serial_conflict: resolved.conflict });
+  }
   const matches = target ? organizations.filter(org => org.matched_serial === target) : [];
   const issue = incomplete ? "incomplete" : conflicting ? "conflict" : matches.length > 1 ? "duplicate" : null;
   const match = !issue && matches.length === 1 ? matches[0] : null;
@@ -162,15 +180,17 @@ async function searchZendeskOrganizationsBySerial(serial: string) {
     `type:organization external_id:${serial}`,
   ];
   const labels = ["serial_field", "serial_text", "serial_digits", "serial_external"] as const;
-  for (const [index,query] of queries.entries()) {
-    const response = await measureTiming(labels[index], () => zendeskFetch(`/api/v2/search.json?${new URLSearchParams({ query })}`));
+  const responses = await readGroup(queries, 4, async (query,index) =>
+    measureTiming(labels[index], () => zendeskFetch(`/api/v2/search.json?${new URLSearchParams({ query })}`)));
+  for (const response of responses) {
     if (!isRecord(response) || !Array.isArray(response.results)) {
       incomplete = true;
       continue;
     }
     if (response.next_page || Number(response.count) > response.results.length) incomplete = true;
     for (const item of response.results) {
-      if (isRecord(item) && (!item.result_type || item.result_type === "organization")) records.push(item);
+      if (!isRecord(item)) { incomplete = true; continue; }
+      if (!item.result_type || item.result_type === "organization") records.push(item);
     }
   }
   return { records, incomplete };
