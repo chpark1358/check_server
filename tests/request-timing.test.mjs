@@ -49,6 +49,30 @@ test("only exact Preview GET search routes expose diagnostics", async () => with
   assert.deepEqual(await result.json(), { ok: true, unchanged: [1, 2] });
 }));
 
+test("checkup phase headers are scoped to successful Preview POST requests",async()=>withEnv({
+  VERCEL_ENV:"preview",VERCEL_REGION:"iad1",VERCEL_GIT_COMMIT_SHA:"b".repeat(40),
+},async()=>{
+  const args={method:"POST",nextUrl:{pathname:"/api/solution/checkup"}};
+  assert.equal(timing.isCheckupTimingEnabled(args),true);
+  assert.equal(timing.isCheckupTimingEnabled({...args,method:"GET"}),false);
+  assert.equal(timing.isCheckupTimingEnabled({...args,nextUrl:{pathname:"/api/solution/login"}}),false);
+  const res=await timing.withSearchTiming(true,async()=>{
+    for(const key of ["auth","profile","rate","input","session","crm","history","audit","serialize"])await timing.measureTiming(key,async()=>{});
+    return response();
+  },"checkup");
+  const m=metrics(res);
+  for(const key of ["auth","profile","rate","input","session","crm","history","audit","serialize","server"])assert.ok(Number.isFinite(m[key]),key);
+  assert.equal(res.headers.get("X-Checkup-Region"),"iad1");
+  assert.equal(res.headers.get("X-Search-Variant"),null);
+  for(const status of [401,403,429,500]){
+    const denied=await timing.withSearchTiming(true,async()=>new Response(null,{status}),"checkup");
+    assert.equal(denied.headers.has("Server-Timing"),false);
+  }
+  process.env.VERCEL_ENV="production";
+  assert.equal(timing.isCheckupTimingEnabled(args),false);
+  assert.equal((await timing.withSearchTiming(true,async()=>response(),"checkup")).headers.has("Server-Timing"),false);
+}));
+
 test("concurrent requests isolate their metrics and failed phases keep original errors", async () => {
   const [first, second] = await Promise.all([
     timing.withSearchTiming(true, async () => {

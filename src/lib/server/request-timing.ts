@@ -7,9 +7,14 @@ const descriptions = {
   handler: "Route handler including nested phases",
   auth: "Supabase Auth round trip",
   profile: "Permission profile round trip",
+  rate: "Checkup rate limit",
+  input: "Checkup body read",
+  session: "CRM session validation",
+  crm: "CRM fetch and normalization",
+  history: "Previous inspection read",
   db: "Parallel search queries wall time",
   db_sum: "Sum of overlapping search query round trips",
-  audit: "Optional search audit write round trip",
+  audit: "Audit log write round trip",
   actor: "Actor filter profile round trip",
   enrich: "Page profile enrichment round trip",
   auth_enrich: "Page Auth enrichment wall time",
@@ -45,21 +50,31 @@ export function isSearchTimingEnabled(request: { method?: string; nextUrl?: { pa
   return process.env.VERCEL_ENV === "preview" && request.method === "GET" && searchPaths.has(request.nextUrl?.pathname ?? "");
 }
 
-export async function withSearchTiming<T extends { headers: Headers }>(enabled: boolean, action: () => Promise<T>): Promise<T> {
+export function isCheckupTimingEnabled(request: { method?: string; nextUrl?: { pathname: string } }) {
+  return process.env.VERCEL_ENV === "preview" && request.method === "POST" && request.nextUrl?.pathname === "/api/solution/checkup";
+}
+
+export async function withSearchTiming<T extends { headers: Headers; status?: number }>(
+  enabled: boolean, action: () => Promise<T>, scope: "search" | "checkup" = "search",
+): Promise<T> {
   if (!enabled) return action();
   const state: TimingState = { startedAt: performance.now(), durations: {} };
   return context.run(state, async () => {
     const response = await action();
+    // Checkup phase timings are for successful, authenticated Preview runs only.
+    if (scope === "checkup" && (response.status !== 200 || process.env.VERCEL_ENV !== "preview")) return response;
     record(state, "server", performance.now() - state.startedAt);
     response.headers.set("Server-Timing", Object.entries(descriptions)
       .filter(([name]) => state.durations[name as TimingName] !== undefined)
       .map(([name, description]) => `${name};dur=${state.durations[name as TimingName]!.toFixed(2)};desc="${description}"`)
       .join(", "));
+    const prefix = scope === "checkup" ? "X-Checkup" : "X-Search";
     const revision = process.env.VERCEL_GIT_COMMIT_SHA;
-    if (revision && /^[a-f0-9]{40,64}$/i.test(revision)) response.headers.set("X-Search-Revision", revision);
+    if (revision && /^[a-f0-9]{40,64}$/i.test(revision)) response.headers.set(prefix + "-Revision", revision);
     const region = process.env.VERCEL_REGION;
-    if (region && /^[a-z]{3}[0-9]$/.test(region)) response.headers.set("X-Search-Region", region);
-    response.headers.set("X-Search-Variant", SEARCH_TIMING_VARIANT);
+    if (region && /^[a-z]{3}[0-9]$/.test(region)) response.headers.set(prefix + "-Region", region);
+    if (scope === "search") response.headers.set("X-Search-Variant", SEARCH_TIMING_VARIANT);
+    else response.headers.set("Cache-Control", "private, no-store");
     return response;
   });
 }
