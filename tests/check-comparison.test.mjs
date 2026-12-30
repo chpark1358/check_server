@@ -43,8 +43,9 @@ function dbStub(response) {
 }
 test("own previous read scopes account, customer, deployment, serial and action, with no raw payload",async()=>{
   const db=dbStub({data:[]}),r=make();
-  const result=await inspectionHistory(db,"owner",r,"preview");
-  assert.equal(result.previous.status,"first");
+  const result=inspectionHistory(db,"owner",r,"preview");
+  assert.equal(db.filters.length,0,"snapshot preparation must not start a database query");
+  assert.equal((await result.readPrevious()).status,"first");
   const proof=JSON.stringify(result.audit);
   for(const k of ["unused","Example",r.serial,"do not store","LO00001111","companyId"])assert.ok(!proof.includes(k));
   for(const [key,value] of [["actor_id","owner"],["serial",r.serial],["action","solution.checkup"],["metadata->>companyId","abc"],["metadata->inspectionV1->>scope","preview"]])
@@ -62,7 +63,7 @@ test("a different older sample returns deltas, regressions and recoveries",async
   const r=make(),old=make();old.system.checkTime="2026-01-12 09:00:00";old.disks.home.usedPercent=82;old.flags.agent=false;
   const db=dbStub({data:[{metadata:{inspectionV1:comp.takeSnapshot(old)}}]});
   r.disks.home.usedPercent=91;r.flags.backup=false;r.system.memUsagePercent=64.2;r.license.unverified=2;
-  r.previous=(await inspectionHistory(db,"owner",r,"preview")).previous;
+  r.previous=await inspectionHistory(db,"owner",r,"preview").readPrevious();
   assert.equal(r.previous.status,"ready");
   const rows=comp.compareMetrics(r,r.previous.snapshot);
   assert.equal(rows.length,13);
@@ -82,11 +83,11 @@ test("missing and invalid values cannot become zero deltas",()=>{
 test("read failure degrades gracefully, unusable timestamps store nothing",async()=>{
   const r=make();r.companyId="";
   for(const result of [{error:{}},()=>{throw Error("timeout")}]){
-    const db=dbStub(result),o=await inspectionHistory(db,"owner",r,"preview");
-    assert.equal(o.previous.status,"unavailable");assert.ok(o.audit.inspectionV1);
+    const db=dbStub(result),o=inspectionHistory(db,"owner",r,"preview");
+    assert.equal((await o.readPrevious()).status,"unavailable");assert.ok(o.audit.inspectionV1);
     assert.ok(db.filters.some(([op,k,v])=>op==="eq"&&k==="company_name"&&v===r.companyName));
   }
   r.system.checkTime="N/A"; const db=dbStub({});
-  const res=await inspectionHistory(db,"owner",r,"preview");
-  assert.equal(res.previous.status,"no-time");assert.equal(db.filters.length,0);assert.deepEqual(Object.keys(res.audit),[]);
+  const res=inspectionHistory(db,"owner",r,"preview");
+  assert.equal((await res.readPrevious()).status,"no-time");assert.equal(db.filters.length,0);assert.deepEqual(Object.keys(res.audit),[]);
 });

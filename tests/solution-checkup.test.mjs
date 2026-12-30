@@ -154,6 +154,7 @@ test("invalid check data is audited as a failure and never returned as successfu
   const actions = [];
   const upstream = harness({ data: null });
   const route = loadTs("../src/app/api/solution/checkup/route.ts", {
+    "@/lib/server/request-timing": { measureSync: (_name, run) => run(), measureTiming: (_name, run) => run() },
     "@/lib/server/api": {
       ApiError, apiOk: (_id, result) => ({ status: 200, ...result }), assertNonEmptyString: value => value,
       requireRole: async () => ({ user: { id: "sample-user" }, supabase: {} }),

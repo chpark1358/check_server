@@ -20,6 +20,7 @@ function harness(handler = () => grant(), overrides = {}) {
   const calls=[], logs=[];
   const imports = {
     "server-only":{}, "node:crypto":crypto,
+    "@/lib/server/request-timing": {measureSync:(_name,fn)=>fn(),measureTiming:(_name,fn)=>fn()},
     // Exercise the real send policy without reading or loading local credentials.
     "@next/env":{loadEnvConfig:()=>{}},
     "node:fs":{existsSync:()=>false}, "node:path":path,
@@ -689,4 +690,81 @@ test("mock rejected attachment token fails ticket creation without retry or auto
     { code: "ZENDESK_REQUEST_FAILED" },
   );
   f.assertComplete();
+});
+
+test("all four serial searches may overlap; every distinct candidate is checked in order with at most three details in flight", async()=>{
+  let searchActive=0,detailActive=0,peakSearch=0,peakDetails=0;const details=[];
+  const orgs=Array.from({length:7},(_,n)=>({id:n+1,name:"Sample",serial:n===0?"LO00001001":"LO00002000"}));
+  const f=harness(async url=>{
+    if(url.endsWith("/oauth/tokens"))return grant();
+    if(url.includes("/search.json?")){
+      peakSearch=Math.max(++searchActive,peakSearch);
+      await new Promise(resolve=>setTimeout(resolve,8));searchActive--;
+      return response({results:orgs,count:orgs.length});
+    }
+    if(url.includes("/autocomplete.json?"))return response({organizations:[orgs[0]]});
+    const id=Number(url.match(/organizations\/(\d+)\.json/)?.[1]);
+    details.push(id);peakDetails=Math.max(++detailActive,peakDetails);
+    await new Promise(resolve=>setTimeout(resolve,10-id));detailActive--;
+    return response({organization:orgs[id-1]});
+  });
+  const result=await f.load("../src/lib/server/zendesk.ts").matchZendeskOrganizations("Example","LO00001001");
+  assert.equal(peakSearch,4);assert.equal(peakDetails,3);assert.deepEqual(details,[1,2,3,4,5,6,7]);
+  assert.deepEqual(Array.from(result.organizations,o=>o.id),details);assert.equal(result.match.id,1);
+  assert.equal(f.calls.filter(c=>c.url.endsWith("/oauth/tokens")).length,1);
+});
+test("a truncated or malformed parallel branch cannot select even a valid serial",async()=>{
+  for(const invalid of [{organizations:[],next_page:"more"},{organizations:[null]},{organizations:[],count:3},{}]){
+    const f=harness(url=>url.endsWith("/oauth/tokens")?grant():url.includes("autocomplete")?response(invalid)
+      :url.includes("/search.json?")?response({results:[orgA]}):response({organization:orgA}));
+    const res=await f.load("../src/lib/server/zendesk.ts").matchZendeskOrganizations("Example","LO00001001");
+    assert.equal(res.match,null);assert.equal(res.issue,"incomplete");
+  }
+});
+test("parallel serial search errors cannot produce partial success",async()=>{
+  const f=harness(url=>url.endsWith("/oauth/tokens")?grant():url.includes("autocomplete")?response({organizations:[]})
+    :url.includes("external_id")?response({},429):response({results:[orgA]}));
+  await assert.rejects(f.load("../src/lib/server/zendesk.ts").matchZendeskOrganizations("Example","LO00001001"),{status:429});
+  assert.equal(f.calls.filter(c=>c.url.endsWith("organizations/1.json")).length,0);
+});
+
+function matchRoute({issue=null,deny=false,failedLookup=false,blockUsers=false,empty=false}={}){
+  const events=[];
+  const fake={
+    "@/lib/server/api":{ApiError,assertNonEmptyString:v=>v,apiOk:(_id,payload)=>payload,withApiHandler:(_req,f)=>f("sample"),
+      requireRole:async(_req,_id,role)=>{assert.equal(role,"operator");events.push("role");if(deny)throw Error("forbidden");return {user:{id:"operator"}};}},
+    "@/lib/server/request-timing":{measureTiming:async(_n,fn)=>fn()},
+    "@/lib/server/rate-limit":{enforceRateLimit:async(scope,count,ms)=>{events.push(scope);assert.equal(count,30);assert.equal(ms,60000);if(blockUsers&&scope.startsWith("zendesk-users:"))throw new ApiError(429,"RATE_LIMITED","limited");}},
+    "@/lib/server/zendesk":{
+      matchZendeskOrganizations:async()=>{events.push("org");return {match:issue?null:orgA,organizations:[orgA],issue,mode:"serial",serial:"LO00001001"};},
+      getZendeskUsersByOrganization:async id=>{events.push("users:"+id);if(failedLookup)throw new ApiError(403,"FORBIDDEN","denied");return empty?[]:[{id:"2"}];}
+    }
+  };
+  const mod={};
+  const code=ts.transpileModule(readFileSync(new URL("../src/app/api/zendesk/organizations/route.ts",import.meta.url),"utf8"),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+  vm.runInNewContext(code,{exports:mod,require:id=>fake[id]});
+  return {events,get:(both=true)=>mod.GET({nextUrl:new URL("https://site.invalid/api/zendesk/organizations?query=sample&serial=LO00001001&autoMatch=true&organizationId=98765"+(both?"&includeUsers=true":""))})};
+}
+
+test("opt-in recipient lookup reuses the server match only; user and org quotas each apply once",async()=>{
+  for(const empty of [true,false]){
+    const run=matchRoute({empty});const body=await run.get();
+    assert.equal(body.users.length,empty?0:1);assert.equal(body.matchedOrganization.id,1);
+    assert.deepEqual(run.events,["role","zendesk-organizations:operator","org","zendesk-users:operator","users:1"]);
+  }
+  const legacy=matchRoute();assert.equal("users" in await legacy.get(false),false);
+  assert.deepEqual(legacy.events,["role","zendesk-organizations:operator","org"]);
+});
+test("missing, duplicate, conflicting or incomplete matches never query a recipient",async()=>{
+  for(const issue of ["missing","conflict","incomplete","duplicate"]){
+    const run=matchRoute({issue});const body=await run.get();
+    assert.equal(body.matchIssue,issue);assert.equal(body.matchedOrganization,null);assert.equal("users" in body,false);
+    assert.deepEqual(run.events,["role","zendesk-organizations:operator","org"]);
+  }
+});
+test("role, rate limit and directory errors interrupt automatic selection",async()=>{
+  const denied=matchRoute({deny:true});await assert.rejects(denied.get(),/forbidden/);assert.deepEqual(denied.events,["role"]);
+  const limited=matchRoute({blockUsers:true});await assert.rejects(limited.get(),{code:"RATE_LIMITED"});
+  assert.ok(!limited.events.some(x=>x.startsWith("users:")));
+  await assert.rejects(matchRoute({failedLookup:true}).get(),{code:"FORBIDDEN"});
 });

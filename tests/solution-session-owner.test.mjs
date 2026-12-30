@@ -114,6 +114,7 @@ test("logout clears local CRM cookies even if app auth expired or audit failed",
 test("checkup rejects another app user's CRM cookies before calling upstream", async () => {
   let fetches = 0;
   const route = loadTs("../src/app/api/solution/checkup/route.ts", {
+    "@/lib/server/request-timing": { measureSync: (_name, run) => run(), measureTiming: (_name, run) => run() },
     "@/lib/server/api": {
       ApiError, apiOk: () => ({}), assertNonEmptyString: value => value,
       requireRole: async () => ({ user: { id: "user-b" }, supabase: {} }),

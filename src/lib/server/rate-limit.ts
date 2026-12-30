@@ -3,6 +3,7 @@ import "server-only";
 import { Ratelimit } from "@upstash/ratelimit";
 import { Redis } from "@upstash/redis";
 import { ApiError } from "@/lib/server/api";
+import { measureRateTransport } from "@/lib/server/request-timing";
 
 let cachedRedis: Redis | null = null;
 let redisProbed = false;
@@ -24,6 +25,10 @@ function getRedis(): Redis | null {
     return null;
   }
   cachedRedis = new Redis({ url, token });
+  if (process.env.VERCEL_ENV === "preview") {
+    // Time the SDK transport without recording the request, keys, credentials or response.
+    cachedRedis.use((request, next) => measureRateTransport(() => next(request)));
+  }
   return cachedRedis;
 }
 

@@ -352,7 +352,8 @@ export function createPreviewApi(): PreviewApi {
       );
       const organizations = matches.map(c => ({ id: c.organizationId, name: c.companyName, matched_serial: serial ?? c.serial }));
       return u.searchParams.get("autoMatch") === "true"
-        ? wrap({ organizations, matchedOrganization: organizations[0] ?? null, matchMode: serial ? "serial" : "company", serial })
+        ? wrap({ organizations, matchedOrganization: organizations[0] ?? null, matchMode: serial ? "serial" : "company", serial,
+            ...(serial && u.searchParams.get("includeUsers")==="true" && matches[0] ? {users:[matches[0].requester]} : {}) })
         : wrap({ organizations });
     }
     if (u.pathname === "/api/zendesk/users") {
