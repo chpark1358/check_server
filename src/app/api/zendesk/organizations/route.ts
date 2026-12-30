@@ -8,6 +8,7 @@ import {
 } from "@/lib/server/api";
 import { enforceRateLimit } from "@/lib/server/rate-limit";
 import { matchZendeskOrganizations, searchZendeskOrganizations } from "@/lib/server/zendesk";
+import { measureTiming } from "@/lib/server/request-timing";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -15,7 +16,7 @@ export const runtime = "nodejs";
 export function GET(request: NextRequest) {
   return withApiHandler(request, async (requestId) => {
     const auth = await requireRole(request, requestId, "operator");
-    await enforceRateLimit(`zendesk-organizations:${auth.user.id}`, 30, 60_000);
+    await measureTiming("org_limit", () => enforceRateLimit(`zendesk-organizations:${auth.user.id}`, 30, 60_000));
 
     const query = assertNonEmptyString(
       request.nextUrl.searchParams.get("query"),
@@ -29,7 +30,7 @@ export function GET(request: NextRequest) {
 
     if (request.nextUrl.searchParams.get("autoMatch") === "true") {
       const serial = request.nextUrl.searchParams.get("serial")?.trim() || null;
-      const result = await matchZendeskOrganizations(query, serial);
+      const result = await measureTiming("org_lookup", () => matchZendeskOrganizations(query, serial));
       return apiOk(requestId, {
         organizations: result.organizations,
         matchedOrganization: result.match,

@@ -3,7 +3,7 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
 import { createServiceRoleSupabaseClient } from "@/lib/supabase/server";
-import { isCheckupTimingEnabled, isSearchTimingEnabled, measureSync, measureTiming, withSearchTiming } from "@/lib/server/request-timing";
+import { isCheckupTimingEnabled, isMatchTimingEnabled, isSearchTimingEnabled, measureSync, measureTiming, withSearchTiming } from "@/lib/server/request-timing";
 
 export const userRoles = ["viewer", "operator", "admin"] as const;
 
@@ -64,14 +64,14 @@ export async function withApiHandler(
 ) {
   const requestId = getRequestId(request);
 
-  const checkup = isCheckupTimingEnabled(request);
-  return withSearchTiming(checkup || isSearchTimingEnabled(request), async () => {
+  const scope = isCheckupTimingEnabled(request) ? "checkup" : isMatchTimingEnabled(request) ? "match" : "search";
+  return withSearchTiming(scope !== "search" || isSearchTimingEnabled(request), async () => {
     try {
       return await measureTiming("handler", () => handler(requestId));
     } catch (error) {
       return measureSync("serialize", () => apiErrorResponse(error, requestId));
     }
-  }, checkup ? "checkup" : "search");
+  }, scope);
 }
 
 export async function requireRole(

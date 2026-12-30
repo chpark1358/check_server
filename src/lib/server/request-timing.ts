@@ -7,6 +7,24 @@ const descriptions = {
   handler: "Route handler including nested phases",
   auth: "Supabase Auth round trip",
   profile: "Permission profile round trip",
+  org_limit: "Organization request limit",
+  user_limit: "Recipient request limit",
+  org_lookup: "Organization resolution wall time",
+  candidates: "Candidate search wall time",
+  by_serial: "All serial searches",
+  serial_field: "Serial field search",
+  serial_text: "Full serial search",
+  serial_digits: "Numeric serial search",
+  serial_external: "External identifier search",
+  by_name: "Company autocomplete",
+  details: "Organization detail wall time",
+  detail_sum: "Cumulative detail request time",
+  user_lookup: "Recipient lookup wall time",
+  user_list: "End user search",
+  tickets: "Ranking evidence search",
+  fallback: "Fallback user search",
+  ranking: "Recipient ranking",
+  oauth_max: "Longest token wait within an upstream request",
   rate: "Checkup rate limit",
   input: "Checkup body read",
   session: "CRM session validation",
@@ -52,19 +70,25 @@ export function isSearchTimingEnabled(request: { method?: string; nextUrl?: { pa
   return process.env.VERCEL_ENV === "preview" && request.method === "GET" && searchPaths.has(request.nextUrl?.pathname ?? "");
 }
 
+export function isMatchTimingEnabled(request: {method?:string;nextUrl?:{pathname:string}}) {
+  const path=request.nextUrl?.pathname;
+  return process.env.VERCEL_ENV==="preview" && request.method==="GET" &&
+    (path==="/api/zendesk/organizations" || path==="/api/zendesk/users");
+}
+
 export function isCheckupTimingEnabled(request: { method?: string; nextUrl?: { pathname: string } }) {
   return process.env.VERCEL_ENV === "preview" && request.method === "POST" && request.nextUrl?.pathname === "/api/solution/checkup";
 }
 
 export async function withSearchTiming<T extends { headers: Headers; status?: number }>(
-  enabled: boolean, action: () => Promise<T>, scope: "search" | "checkup" = "search",
+  enabled: boolean, action: () => Promise<T>, scope: "search" | "checkup" | "match" = "search",
 ): Promise<T> {
   if (!enabled) return action();
   const state: TimingState = { startedAt: performance.now(), durations: {} };
   return context.run(state, async () => {
     const response = await action();
-    // Checkup phase timings are for successful, authenticated Preview runs only.
-    if (scope === "checkup" && (response.status !== 200 || process.env.VERCEL_ENV !== "preview")) return response;
+    // Only successful, authenticated preview calls receive workflow timings.
+    if (scope !== "search" && (response.status !== 200 || process.env.VERCEL_ENV !== "preview")) return response;
     record(state, "server", performance.now() - state.startedAt);
     const { history, audit, post } = state.durations;
     if (scope === "checkup" && history !== undefined && audit !== undefined && post !== undefined) {
@@ -74,7 +98,7 @@ export async function withSearchTiming<T extends { headers: Headers; status?: nu
       .filter(([name]) => state.durations[name as TimingName] !== undefined)
       .map(([name, description]) => `${name};dur=${state.durations[name as TimingName]!.toFixed(2)};desc="${description}"`)
       .join(", "));
-    const prefix = scope === "checkup" ? "X-Checkup" : "X-Search";
+    const prefix = scope === "match" ? "X-Match" : scope === "checkup" ? "X-Checkup" : "X-Search";
     const revision = process.env.VERCEL_GIT_COMMIT_SHA;
     if (revision && /^[a-f0-9]{40,64}$/i.test(revision)) response.headers.set(prefix + "-Revision", revision);
     const region = process.env.VERCEL_REGION;
@@ -87,7 +111,8 @@ export async function withSearchTiming<T extends { headers: Headers; status?: nu
 
 function record(state: TimingState, name: TimingName, duration: number) {
   if (!(name in descriptions) || !Number.isFinite(duration)) return;
-  state.durations[name] = (state.durations[name] ?? 0) + Math.max(0, duration);
+  const current = state.durations[name] ?? 0;
+  state.durations[name] = name === "oauth_max" ? Math.max(current, duration) : current + Math.max(0, duration);
 }
 
 export async function measureTiming<T>(name: TimingName, action: () => PromiseLike<T> | T): Promise<T> {

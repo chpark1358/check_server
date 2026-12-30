@@ -20,6 +20,7 @@ function harness(handler = () => grant(), overrides = {}) {
   const calls=[], logs=[];
   const imports = {
     "server-only":{}, "node:crypto":crypto,
+    "@/lib/server/request-timing": {measureSync:(_name,fn)=>fn(),measureTiming:(_name,fn)=>fn()},
     // Exercise the real send policy without reading or loading local credentials.
     "@next/env":{loadEnvConfig:()=>{}},
     "node:fs":{existsSync:()=>false}, "node:path":path,

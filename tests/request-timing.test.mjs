@@ -49,6 +49,28 @@ test("only exact Preview GET search routes expose diagnostics", async () => with
   assert.deepEqual(await result.json(), { ok: true, unchanged: [1, 2] });
 }));
 
+test("only successful Preview directory lookups receive bounded match diagnostics", async()=>withEnv({VERCEL_ENV:"preview", VERCEL_REGION:"iad1"},async()=>{
+  for(const pathname of ["/api/zendesk/organizations","/api/zendesk/users"]){
+    assert.equal(timing.isMatchTimingEnabled({method:"GET",nextUrl:{pathname}}),true);
+    assert.equal(timing.isMatchTimingEnabled({method:"POST",nextUrl:{pathname}}),false);
+  }
+  assert.equal(timing.isMatchTimingEnabled({method:"GET",nextUrl:{pathname:"/api/zendesk/tickets"}}),false);
+  const ok=await timing.withSearchTiming(true,async()=>{
+    await timing.measureTiming("org_lookup", async()=>{});
+    await timing.measureTiming("sensitive@example.invalid", async()=>{});
+    return response();
+  },"match");
+  assert.equal(ok.headers.get("X-Match-Region"),"iad1");
+  assert.equal(ok.headers.get("Cache-Control"),"private, no-store");
+  assert.ok(Number.isFinite(metrics(ok).org_lookup));
+  assert.doesNotMatch(ok.headers.get("Server-Timing"),/sensitive|@/);
+  const denied=await timing.withSearchTiming(true,async()=>new Response(null,{status:403}),"match");
+  assert.equal(denied.headers.has("Server-Timing"),false);
+  process.env.VERCEL_ENV="production";
+  assert.equal(timing.isMatchTimingEnabled({method:"GET",nextUrl:{pathname:"/api/zendesk/users"}}),false);
+  assert.equal((await timing.withSearchTiming(true,async()=>response(),"match")).headers.has("Server-Timing"),false);
+}));
+
 test("checkup phase headers are scoped to successful Preview POST requests",async()=>withEnv({
   VERCEL_ENV:"preview",VERCEL_REGION:"iad1",VERCEL_GIT_COMMIT_SHA:"b".repeat(40),
 },async()=>{

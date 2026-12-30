@@ -7,6 +7,7 @@ import { getMailSignaturePublicUrl } from "@/lib/server/mail-signature";
 import type { ZendeskSettings } from "@/lib/server/settings";
 import { getZendeskBaseUrl, getZendeskOAuthAccessToken, invalidateZendeskOAuthAccessToken } from "@/lib/server/zendesk-oauth";
 import type { ZendeskReadCapability } from "@/lib/zendesk-connection";
+import { measureSync, measureTiming } from "@/lib/server/request-timing";
 
 type TicketDraft = {
   idempotencyKey: string;
@@ -114,25 +115,27 @@ export async function searchZendeskOrganizations(query: string) {
 export async function matchZendeskOrganizations(companyName: string | null, serial: string | null) {
   const target = parseSerial(serial);
   const query = companyName?.trim();
-  const [search, companies] = await Promise.all([
-    target ? searchZendeskOrganizationsBySerial(target) : { records: [], incomplete: false },
-    query && (!target || parseSerial(query) !== target) ? searchZendeskOrganizations(query) : [],
-  ]);
+  const [search, companies] = await measureTiming("candidates", () => Promise.all([
+    target ? measureTiming("by_serial", () => searchZendeskOrganizationsBySerial(target)) : { records: [], incomplete: false },
+    query && (!target || parseSerial(query) !== target) ? measureTiming("by_name", () => searchZendeskOrganizations(query)) : [],
+  ]));
   // One organization can occur in several search responses. Resolve it once, then
   // decide uniqueness across both sources, never by the order of the hits.
   const candidates = dedupeById([...search.records, ...companies]);
   const organizations: Array<Record<string, unknown>> = [];
   let incomplete = search.incomplete;
   let conflicting = false;
-  for (const candidate of candidates) {
-    const id = getRecordId(candidate);
-    const detail = id ? await getZendeskOrganization(id) : null;
-    if (!detail || !id || getRecordId(detail) !== id) incomplete = true;
-    const org = detail ?? candidate;
-    const resolved = resolveOrgSerial(org);
-    if (target && resolved.conflict && resolved.values.has(target)) conflicting = true;
-    organizations.push({ ...org, matched_serial: resolved.serial, serial_conflict: resolved.conflict });
-  }
+  await measureTiming("details", async () => {
+    for (const candidate of candidates) {
+      const id = getRecordId(candidate);
+      const detail = id ? await measureTiming("detail_sum", () => getZendeskOrganization(id)) : null;
+      if (!detail || !id || getRecordId(detail) !== id) incomplete = true;
+      const org = detail ?? candidate;
+      const resolved = resolveOrgSerial(org);
+      if (target && resolved.conflict && resolved.values.has(target)) conflicting = true;
+      organizations.push({ ...org, matched_serial: resolved.serial, serial_conflict: resolved.conflict });
+    }
+  });
   const matches = target ? organizations.filter(org => org.matched_serial === target) : [];
   const issue = incomplete ? "incomplete" : conflicting ? "conflict" : matches.length > 1 ? "duplicate" : null;
   const match = !issue && matches.length === 1 ? matches[0] : null;
@@ -158,8 +161,9 @@ async function searchZendeskOrganizationsBySerial(serial: string) {
     `type:organization ${serial.slice(2)}`,
     `type:organization external_id:${serial}`,
   ];
-  for (const query of queries) {
-    const response = await zendeskFetch(`/api/v2/search.json?${new URLSearchParams({ query })}`);
+  const labels = ["serial_field", "serial_text", "serial_digits", "serial_external"] as const;
+  for (const [index,query] of queries.entries()) {
+    const response = await measureTiming(labels[index], () => zendeskFetch(`/api/v2/search.json?${new URLSearchParams({ query })}`));
     if (!isRecord(response) || !Array.isArray(response.results)) {
       incomplete = true;
       continue;
@@ -178,15 +182,15 @@ export async function getZendeskUsersByOrganization(organizationId: string) {
   }
 
   const [endUsers, ticketResult] = await Promise.all([
-    searchZendeskUsersByOrganization(organizationId, "end-user"),
+    measureTiming("user_list", () => searchZendeskUsersByOrganization(organizationId, "end-user")),
     // Ticket history only improves ranking; its failure must not hide valid recipients.
-    searchZendeskTicketsByOrganization(organizationId).then(
+    measureTiming("tickets", () => searchZendeskTicketsByOrganization(organizationId)).then(
       tickets => ({ tickets, available: true }),
       () => ({ tickets: [] as Array<Record<string, unknown>>, available: false }),
     ),
   ]);
-  const users = endUsers.length > 0 ? endUsers : await searchZendeskUsersByOrganization(organizationId);
-  const ranked = rankZendeskUsers(users, ticketResult.tickets);
+  const users = endUsers.length > 0 ? endUsers : await measureTiming("fallback", () => searchZendeskUsersByOrganization(organizationId));
+  const ranked = measureSync("ranking", () => rankZendeskUsers(users, ticketResult.tickets));
   return ticketResult.available ? ranked : ranked.map(user => ({
     ...user, match_reason: "추천 이력 조회 불가 · 수신자 선택 가능",
   }));
@@ -833,14 +837,14 @@ async function zendeskFetch(path: string, init: RequestInit = {}) {
       signal: init.signal ?? AbortSignal.timeout(20_000),
     });
   };
-  let token = await getZendeskOAuthAccessToken();
+  let token = await measureTiming("oauth_max", getZendeskOAuthAccessToken);
   let response = await request(token);
   if (response.status === 401) {
     invalidateZendeskOAuthAccessToken(token);
     // Never replay a ticket/upload/update: a response is not delivery proof.
     if (["GET", "HEAD"].includes((init.method ?? "GET").toUpperCase())) {
       await response.body?.cancel();
-      token = await getZendeskOAuthAccessToken();
+      token = await measureTiming("oauth_max", getZendeskOAuthAccessToken);
       response = await request(token);
       if (response.status === 401) invalidateZendeskOAuthAccessToken(token);
     }
