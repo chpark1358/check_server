@@ -29,9 +29,6 @@ export function PreviewValidationConsole() {
   const sessionRef = useRef<Session | null>(null);
   const runController = useRef<AbortController | null>(null);
   const runLock = useRef(false);
-  const [serialInput,setSerialInput] = useState("");
-  const [rateTrial,setRateTrial] = useState("");
-  const [rateLines,setRateLines] = useState<string[]>([]);
 
   useEffect(() => {
     let active = true;
@@ -41,7 +38,7 @@ export function PreviewValidationConsole() {
       stop = observePersistedSession(client.auth, next => {
         if (sessionRef.current?.user.id !== next?.user.id) {
           runController.current?.abort(); runController.current = null; runLock.current = false;
-          setBusy(false); setProbes([]); setReport(null); setProgress(null); setRole(null); setRateLines([]); setRateTrial(""); setSerialInput("");
+          setBusy(false); setProbes([]); setReport(null); setProgress(null); setRole(null);
         }
         sessionRef.current = next; setSession(next); setRestoring(false);
       }, () => { setError("로그인 상태를 복원하지 못했습니다."); setRestoring(false); });
@@ -161,62 +158,6 @@ export function PreviewValidationConsole() {
     finally { finish(run); }
   }
 
-  async function measureLimits() {
-    const serial = serialInput.trim().toUpperCase().replace(/^(?:LO)?(\d{8})$/, "LO$1");
-    if (role !== "admin" || !/^LO\d{8}$/.test(serial)) { setError("관리자 계정과 시리얼 8자리를 확인해 주세요."); return; }
-    const run = start(); if (!run) return;
-    setRateLines([]);
-    setRateTrial("응답을 확인하고 있습니다.");
-    const regions = ["sin1","hnd1"];
-    const times: Record<string, number[]> = { sin1: [], hnd1: [] };
-    let fingerprint: string | null = null;
-    const rows: string[] = [];
-    try {
-      let query = serial;
-      if (!sessionRef.current || !isCurrent(run)) throw Error();
-      const headers = {authorization:"Bearer "+sessionRef.current.access_token};
-      const status = await fetch("/api/solution/session", {headers, cache:"no-store",redirect:"error",signal:run.controller.signal});
-      if (!status.ok || !isCurrent(run)) throw Error();
-      if ((await status.json()).status === "session" && isCurrent(run)) {
-        const check = await fetch("/api/solution/checkup", {method:"POST",headers:{...headers,"Content-Type":"application/json"},
-          body:JSON.stringify({serial}),credentials:"same-origin",redirect:"error",cache:"no-store",signal:run.controller.signal});
-        if (check.ok) {
-          const {result} = await check.json();
-          if (result?.serial !== serial) throw Error();
-          if (result.companyName?.length>=2) query=result.companyName;
-        } else if (check.status !== 401) throw Error();
-      }
-      // Alternate the order each round to reduce systematic time-of-day effects.
-      for (let n=0;n<6;n++) {
-        const order = n%2 ? [...regions].reverse() : regions;
-        for (const region of order) {
-          if (!isCurrent(run) || run.controller.signal.aborted || !sessionRef.current) throw Error();
-          const params = new URLSearchParams({ query,serial,autoMatch:"true",includeUsers:"true" });
-          const started = performance.now();
-          const path = region==="hnd1" ? "/api/zendesk/organizations" : "/api/validation/sin1";
-          const r = await fetch(path+"?"+params, {
-            headers:{authorization:"Bearer "+sessionRef.current.access_token},method:"GET",credentials:"same-origin",
-            cache:"no-store",redirect:"error",signal:AbortSignal.any([run.controller.signal, AbortSignal.timeout(18000)]) });
-          if (!r.ok || r.headers.get("x-match-region") !== region) throw Error();
-          const result = await r.json();
-          if (!isCurrent(run) || !result.matchedOrganization || result.matchIssue || result.matchedOrganization.matched_serial!==serial ||
-            !Array.isArray(result.users) || !result.users.some((u:{email?:string})=>u.email)) throw Error();
-          const identity = JSON.stringify([result.matchedOrganization.id,result.users.map((u:{id:number;email:string;match_score:number;match_reason:string})=>[u.id,u.email,u.match_score,u.match_reason])]);
-          if (fingerprint && fingerprint!==identity) throw Error();
-          fingerprint = identity;
-          const ms = Math.round(performance.now()-started);
-          times[region].push(ms);
-          rows.push(region+"   "+(n+1)+"회   "+ms+"ms");
-          setRateLines([...rows]);setRateTrial(rows.length+" / 12회 완료 · 조직·수신자 일치");
-          if (rows.length<12) await new Promise(resolve=>setTimeout(resolve,450));
-        }
-      }
-      const median = (time:number[])=>time.slice(1).sort((a,b)=>a-b)[2];
-      setRateTrial("12/12 일치 · "+(query===serial?"시리얼":"회사명 포함")+" · 기존 "+median(times.sin1)+"ms → 수정 "+median(times.hnd1)+"ms");
-    } catch { if (isCurrent(run)) setRateTrial("측정 중단 · 계정, 요청 한도 또는 결과가 달라졌습니다. "+rows.length+" / 12회"); }
-    finally {finish(run);}
-  }
-
   function downloadEvidence() {
     const blob = new Blob([JSON.stringify({ schemaVersion: 2, recordedAt: new Date().toISOString(), origin: location.origin, role, accountLabel: role ? `signed-in-${role}` : "unknown", probes, search: report }, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob), a = document.createElement("a"); a.href = url; a.download = `preview-search-${report?.comparisonLabel ?? "roles"}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(url), 0);
@@ -226,16 +167,6 @@ export function PreviewValidationConsole() {
     <header className="space-y-3"><p className="text-sm text-muted-foreground">Check Server · Preview 검증</p><h1 className="text-3xl font-semibold">권한과 검색 응답 검증</h1><p className="text-sm leading-6 text-muted-foreground">현재 로그인 계정으로 기존 API를 호출합니다. 결과에는 상태 코드·건수·시간만 저장하며 계정 토큰과 업무 응답 원문은 포함하지 않습니다.</p><Link className="text-sm underline" href="/">점검 사이트로 돌아가기</Link></header>
     <section className="rounded-xl border bg-card p-5"><h2 className="font-semibold">현재 검증 계정</h2><p className="mt-2 text-sm">{restoring ? "로그인 확인 중" : session ? `${session.user.email} · ${role ?? "역할 확인 중"}` : "로그인 필요 — 점검 사이트에서 로그인한 뒤 이 페이지로 돌아오세요."}</p></section>
     {error && <p role="alert" className="rounded-lg border border-destructive/30 p-4 text-sm text-destructive">{error}</p>}
-    <section className="space-y-3 rounded-xl border bg-card p-5">
-      <h2 className="text-lg font-semibold">Zendesk 매칭 최종 대조</h2>
-      <p className="text-sm leading-6 text-muted-foreground">CRM 세션이 유효하면 점검 1회로 회사명을 확인합니다. 기존 경로와 수정 경로를 각 6회씩 교차 조회해 첫 호출을 제외한 응답 중앙값을 보여 줍니다. 문서 생성·발송은 없습니다.</p>
-      <div className="flex flex-wrap items-center gap-3">
-        <label>시리얼 <input className="rounded border bg-background px-3 py-2" placeholder="숫자 8자리" autoComplete="off" maxLength={10} value={serialInput} onChange={e=>setSerialInput(e.target.value)} disabled={busy}/></label>
-        <Button disabled={busy || role!=="admin" || !/^(?:LO)?\d{8}$/i.test(serialInput.trim())} onClick={()=>void measureLimits()}>최종 대조 시작</Button>
-        <Button variant="outline" disabled={!busy} onClick={()=>runController.current?.abort()}>중단</Button>
-      </div><p role="status">{rateTrial}</p>
-      {rateLines.length>0 && <details><summary>응답 시간 보기</summary><pre className="mt-3 text-sm">{rateLines.join("\n")}</pre></details>}
-    </section>
     <section className="space-y-4 rounded-xl border bg-card p-5"><h2 className="text-lg font-semibold">1. 역할·소유권 확인</h2><p className="text-sm text-muted-foreground">비로그인 요청과 현재 역할의 읽기 권한, 개인 문서 범위와 DB 접근을 확인합니다. 관리자는 본인의 최신 유효 PDF와 만료 PDF를 따로 검사합니다. 대상이 없으면 미검증으로 표시됩니다.</p><Button disabled={busy || !role} onClick={() => void verifyRoles()}>현재 계정 권한 검증</Button>
       {probes.length > 0 && <div className="overflow-auto"><table className="w-full min-w-[560px] text-left text-sm"><thead><tr>{["검증 항목", "기대", "실제", "결과", "시간"].map(h => <th key={h} className="border-b p-2">{h}</th>)}</tr></thead><tbody>{probes.map(p => <tr key={p.name}><td className="border-b p-2">{p.name}{p.note && <small className="block text-destructive">{p.note}</small>}</td><td className="border-b p-2">{p.expected}</td><td className="border-b p-2">{p.actual}</td><td className="border-b p-2">{p.pass ? "통과" : p.actual === "대상 없음" ? "미검증" : "확인 필요"}</td><td className="border-b p-2 tabular-nums">{p.ms}ms</td></tr>)}</tbody></table></div>}
     </section>
