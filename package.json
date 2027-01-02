@@ -7,6 +7,7 @@
     "prebuild": "node scripts/prepare-pdf-viewer.mjs",
     "dev": "next dev",
     "build": "next build",
+    "postbuild": "node scripts/preview-read-check.mjs",
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit"
