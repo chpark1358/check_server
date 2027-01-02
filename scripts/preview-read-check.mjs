@@ -50,7 +50,26 @@ function createReader(){
    cache.set(name,mod.exports)
    return mod.exports
  }
- return {zd:load('@/lib/server/zendesk'),timing:load('@/lib/server/request-timing')}
+ return {oauth:load('@/lib/server/zendesk-oauth'),zd:load('@/lib/server/zendesk'),timing:load('@/lib/server/request-timing')}
+}
+async function inspectUnresolved(row, index) {
+  const digits = row.serial.slice(2)
+  const variants = [ 'type:organization "LO-'+digits+'"', 'type:organization "LO '+digits+'"', 'type:organization external_id:'+digits ]
+  const params=new URLSearchParams({select:'serial',user_id:'eq.'+row.actor_id,serial:'in.('+row.serial+','+digits+')',limit:'3'})
+  const mappings=await get('/rest/v1/customer_mail_mappings?'+params)
+  const {zd,oauth}=createReader()
+  const access=await oauth.getZendeskOAuthAccessToken()
+  const counts=[]
+  for(const query of variants){
+    const response=await upstream(host+'/api/v2/search.json?'+new URLSearchParams({query}),{method:'GET',headers:{authorization:'Bearer '+access}})
+    ok(response.ok)
+    const raw=await response.json()
+    ok(Array.isArray(raw.results))
+    counts.push(raw.results.length)
+  }
+  const base=String(row.company_name||'').normalize('NFKC').replace(/주식회사|\(주\)|㈜/g,'').trim()
+  const lookup=base.length>=3&&base!==row.company_name ? (await zd.searchZendeskOrganizations(base)).length:null
+  print({diagnosis:true,case:index+1,mappings:mappings.length,hyphen:counts[0],space:counts[1],external:counts[2],nameCheck:lookup})
 }
 async function review(rows){
  const signatures=new Map(), orgs=new Map(),first=new Map()
@@ -85,6 +104,7 @@ async function review(rows){
      await new Promise(resolve=>setTimeout(resolve,350))
    }
  }
+ for (const i of [0,1]) if(!orgs.has(i)) await inspectUnresolved(rows[i],i)
  print({summary:true,requests,orgs:orgs.size,distinctOrgs:new Set(orgs.values()).size,distinctRecipients:new Set(first.values()).size})
 }
 async function compareService(actor){
@@ -94,7 +114,7 @@ async function compareService(actor){
     const t=ms(), data=await get(path)
     return {data,ms:round(ms()-t)}
  }
- for(let n=0;n<6;n++)for(const parallel of (n%2?[true,false]:[false,true])){
+ for(let n=0;n<8;n++)for(const parallel of (n%2?[true,false]:[false,true])){
     const t=ms()
     const a=()=>timed('/auth/v1/admin/users/'+actor)
     const b=()=>timed('/rest/v1/profiles?select=id,role&id=eq.'+actor+'&limit=1')
@@ -110,12 +130,12 @@ async function validate(){
   step='targets'
   const rows=await Promise.all(targets.map(readCase));ok(rows[0].serial!==rows[1].serial)
   step='zendesk'
-  await review(rows)
+  try { await review(rows) }catch{print({unavailable:step,requests})}
   step='privileged-read-comparison'
   await compareService(rows[0].actor_id)
   print({done:true})
  }catch{print({unavailable:step,requests})}
 }
 if(env.VERCEL_ENV==='preview' && env.VERCEL_GIT_COMMIT_REF==='codex/preview-sandbox' &&
-  env.VERCEL_GIT_COMMIT_MESSAGE?.startsWith('Preview only - compare designated directory reads') &&
+  env.VERCEL_GIT_COMMIT_MESSAGE?.startsWith('Preview only - verify aligned directory match controls') &&
   env.ALLOW_REAL_ZENDESK_SEND!=='true' && Date.now()<Date.parse("2027-01-02T17:00:00Z"))await validate()

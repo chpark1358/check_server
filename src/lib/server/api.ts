@@ -2,7 +2,7 @@ import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient, User } from "@supabase/supabase-js";
-import { createServiceRoleSupabaseClient } from "@/lib/supabase/server";
+import { createProfileReader, createServiceRoleSupabaseClient, verifiedPreviewSubject } from "@/lib/supabase/server";
 import { isCheckupTimingEnabled, isMatchTimingEnabled, isSearchTimingEnabled, measureSync, measureTiming, withSearchTiming } from "@/lib/server/request-timing";
 
 export const userRoles = ["viewer", "operator", "admin"] as const;
@@ -86,16 +86,17 @@ export async function requireRole(
   }
 
   const supabase = createServiceRoleSupabaseClient();
-  const { data, error } = await measureTiming("auth", () => supabase.auth.getUser(token));
-
-  if (error || !data.user) {
-    throw new ApiError(401, "AUTH_INVALID", "인증 정보를 확인할 수 없습니다.");
-  }
-
-  const profile = await measureTiming("profile", () => loadProfile(supabase, data.user!.id));
+  // Scope the trial to interactive, read-only Preview matches. Send review, production,
+  // writes and other roles must keep their original, sequential checks.
+  const overlap = minimumRole === "operator" && isMatchTimingEnabled(request) &&
+    request.nextUrl.pathname === "/api/zendesk/organizations" &&
+    request.nextUrl.searchParams.get("autoMatch") === "true" &&
+    request.nextUrl.searchParams.get("includeUsers") === "true" &&
+    request.headers.get("x-match-comparison") !== "sequential";
+  const { user, profile } = await measureTiming("auth_profile", () => resolveIdentity(supabase, token, overlap));
   const role = normalizeRole(
     profile?.role ??
-      data.user.app_metadata?.role ??
+      user.app_metadata?.role ??
       "viewer",
   );
 
@@ -106,10 +107,50 @@ export async function requireRole(
   return {
     requestId,
     supabase,
-    user: data.user,
+    user,
     role,
-    email: profile?.email ?? data.user.email ?? null,
+    email: profile?.email ?? user.email ?? null,
   };
+}
+
+async function resolveIdentity(supabase: SupabaseClient, token: string, overlap: boolean) {
+  // getUser is always authoritative, including for revoked/disabled accounts.
+  const live = measureTiming("auth", () => supabase.auth.getUser(token));
+  let pending: Promise<{ profile: ProfileRow | null } | { error: unknown }> | undefined;
+  let subject: string | null = null;
+  if (overlap) {
+    // A cold key lookup must never delay a faster getUser. No token or role cache.
+    subject = await Promise.race([
+      live.then(() => null),
+      measureTiming("claims", () => verifiedPreviewSubject(token)).catch(() => null),
+    ]);
+    if (subject) {
+      const id = subject;
+      // The speculative lookup has the caller's RLS permissions only. Its result
+      // cannot be used before getUser succeeds and the identities agree.
+      pending = measureTiming("profile_rls", () => loadProfile(createProfileReader(token), id))
+        .then(profile => ({ profile }), error => ({ error }));
+    }
+  }
+  const { data, error } = await live;
+  if (error || !data.user) {
+    throw new ApiError(401, "AUTH_INVALID", "인증 정보를 확인할 수 없습니다.");
+  }
+  const user = data.user;
+  if (pending) {
+    if (subject !== user.id) throw new ApiError(401, "AUTH_INVALID", "인증 정보를 확인할 수 없습니다.");
+    const result = await pending;
+    if ("error" in result) throw result.error;
+    if (result.profile) {
+      if (result.profile.id !== user.id) {
+        throw new ApiError(500, "PROFILE_LOOKUP_FAILED", "사용자 권한을 확인할 수 없습니다.");
+      }
+      return { user, profile: result.profile };
+    }
+    // A missing RLS row cannot be treated as permission to trust user metadata.
+  }
+  const profile = await measureTiming("profile", () => loadProfile(supabase, user.id));
+  return { user, profile };
 }
 
 export async function readJsonObject(request: NextRequest) {

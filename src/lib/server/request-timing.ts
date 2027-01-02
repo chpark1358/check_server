@@ -6,6 +6,9 @@ const descriptions = {
   server: "API handler wall time",
   handler: "Route handler including nested phases",
   auth: "Supabase Auth round trip",
+  auth_profile: "Elapsed authentication and authorization profile time",
+  claims: "Public signing key and SDK verification",
+  profile_rls: "Caller scoped profile round trip",
   profile: "Permission profile round trip",
   org_limit: "Organization request limit",
   user_limit: "Recipient request limit",
@@ -67,6 +70,7 @@ type TimingState = {
   rateRequests?: number;
 };
 const context = new AsyncLocalStorage<TimingState>();
+let firstDirectoryRequest = true;
 const searchPaths = new Set(["/api/history/overview", "/api/documents", "/api/admin/overview"]);
 // Change only when deploying a measured optimization after recording its baseline.
 const SEARCH_TIMING_VARIANT: "baseline" | "optimized" = "optimized";
@@ -90,7 +94,11 @@ export async function withSearchTiming<T extends { headers: Headers; status?: nu
 ): Promise<T> {
   if (!enabled) return action();
   const state: TimingState = { startedAt: performance.now(), durations: {} };
-  if (scope === "match" && process.env.VERCEL_ENV === "preview") state.rateRequests = 0;
+  const first = scope === "match" && firstDirectoryRequest;
+  if (scope === "match" && process.env.VERCEL_ENV === "preview") {
+    firstDirectoryRequest = false;
+    state.rateRequests = 0;
+  }
   return context.run(state, async () => {
     const response = await action();
     // Only successful, authenticated preview calls receive workflow timings.
@@ -107,6 +115,7 @@ export async function withSearchTiming<T extends { headers: Headers; status?: nu
     const prefix = scope === "match" ? "X-Match" : scope === "checkup" ? "X-Checkup" : "X-Search";
     if (state.rateRequests !== undefined) {
       response.headers.set("X-Match-Rate-Requests", String(state.rateRequests));
+      response.headers.set("X-Match-First-Observed", first ? "1" : "0");
     }
     const revision = process.env.VERCEL_GIT_COMMIT_SHA;
     if (revision && /^[a-f0-9]{40,64}$/i.test(revision)) response.headers.set(prefix + "-Revision", revision);
